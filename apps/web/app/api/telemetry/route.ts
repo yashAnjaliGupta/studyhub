@@ -1,4 +1,4 @@
-import { NextResponse } from 'next/server';
+import { NextResponse, after } from 'next/server';
 import { sendTelemetryEvent, type TelemetryEvent } from '@repo/telemetry/producer';
 
 export async function POST(request: Request) {
@@ -13,9 +13,13 @@ export async function POST(request: Request) {
       );
     }
 
-    // Send to Kafka asynchronously without blocking the client HTTP thread
-    sendTelemetryEvent(body as unknown as Record<string, unknown>).catch((err) => {
-      console.warn('[Web Telemetry API] Non-blocking Kafka dispatch warning:', err?.message || err);
+    // Dispatch after response is sent so client gets instant 200 OK while Vercel keeps the function alive
+    after(async () => {
+      try {
+        await sendTelemetryEvent(body as unknown as Record<string, unknown>);
+      } catch (err: any) {
+        console.warn('[Web Telemetry API] Non-blocking Kafka dispatch warning:', err?.message || err);
+      }
     });
 
     return NextResponse.json({ success: true }, { status: 200 });

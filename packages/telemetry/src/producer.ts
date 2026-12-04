@@ -9,6 +9,7 @@ export * from './event-types';
 let kafka: Kafka | null = null;
 let producerInstance: Producer | null = null;
 let isConnected = false;
+let connectPromise: Promise<Producer> | null = null;
 
 export function getKafkaBrokers(): string {
   const brokers = (process.env.KAFKA_BROKERS || process.env.KAFKA_BOOTSTRAP_SERVERS)?.trim();
@@ -62,7 +63,10 @@ export function getKafkaClient(): Kafka {
 
   kafka = new Kafka({
     clientId: process.env.KAFKA_CLIENT_ID || 'studyhub-telemetry-producer',
-    brokers: [brokers],
+    brokers: brokers.split(',').map((b) => b.trim()),
+    connectionTimeout: 10000,
+    authenticationTimeout: 10000,
+    requestTimeout: 30000,
     ...(sslConfig && { ssl: sslConfig as any }),
     ...(saslConfig && { sasl: saslConfig as any }),
   });
@@ -86,11 +90,23 @@ export function getKafkaProducer(): Producer {
 
 export async function connectProducer(): Promise<Producer> {
   const p = getKafkaProducer();
-  if (!isConnected) {
-    await p.connect();
-    isConnected = true;
+  if (isConnected) return p;
+
+  if (!connectPromise) {
+    connectPromise = p
+      .connect()
+      .then(() => {
+        isConnected = true;
+        return p;
+      })
+      .catch((err) => {
+        connectPromise = null;
+        isConnected = false;
+        throw err;
+      });
   }
-  return p;
+
+  return connectPromise;
 }
 
 export function resolveKafkaTopic(event: Record<string, unknown>, explicitTopic?: string): string {
