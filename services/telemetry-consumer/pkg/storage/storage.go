@@ -3,7 +3,7 @@ package storage
 import (
 	"context"
 
-	"github.com/studyhub/telemetry-consumer/internal/model"
+	"github.com/studyhub/telemetry-consumer/pkg/model"
 )
 
 // BatchResult reports metrics from a single storage flush.

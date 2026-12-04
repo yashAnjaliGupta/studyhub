@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/studyhub/telemetry-consumer/internal/config"
+	"github.com/studyhub/telemetry-consumer/pkg/config"
 	"github.com/twmb/franz-go/pkg/kgo"
 	"github.com/twmb/franz-go/pkg/sasl/plain"
 	"github.com/twmb/franz-go/pkg/sasl/scram"

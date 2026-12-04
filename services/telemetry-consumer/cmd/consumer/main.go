@@ -11,10 +11,10 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/studyhub/telemetry-consumer/internal/config"
-	"github.com/studyhub/telemetry-consumer/internal/kafka"
-	"github.com/studyhub/telemetry-consumer/internal/pipeline"
-	"github.com/studyhub/telemetry-consumer/internal/storage"
+	"github.com/studyhub/telemetry-consumer/pkg/config"
+	"github.com/studyhub/telemetry-consumer/pkg/kafka"
+	"github.com/studyhub/telemetry-consumer/pkg/pipeline"
+	"github.com/studyhub/telemetry-consumer/pkg/storage"
 )
 
 func main() {

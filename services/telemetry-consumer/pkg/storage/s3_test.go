@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/service/s3"
-	"github.com/studyhub/telemetry-consumer/internal/model"
+	"github.com/studyhub/telemetry-consumer/pkg/model"
 )
 
 type mockS3Client struct {

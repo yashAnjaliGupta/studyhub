@@ -6,7 +6,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/studyhub/telemetry-consumer/internal/model"
+	"github.com/studyhub/telemetry-consumer/pkg/model"
 )
 
 const createPostgresTableSQL = `

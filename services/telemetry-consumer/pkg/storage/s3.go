@@ -12,8 +12,8 @@ import (
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/google/uuid"
-	"github.com/studyhub/telemetry-consumer/internal/config"
-	"github.com/studyhub/telemetry-consumer/internal/model"
+	"github.com/studyhub/telemetry-consumer/pkg/config"
+	"github.com/studyhub/telemetry-consumer/pkg/model"
 )
 
 // S3ClientAPI abstracts S3 operations for unit testing.

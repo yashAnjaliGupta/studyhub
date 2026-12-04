@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/studyhub/telemetry-consumer/internal/model"
-	"github.com/studyhub/telemetry-consumer/internal/storage"
+	"github.com/studyhub/telemetry-consumer/pkg/model"
+	"github.com/studyhub/telemetry-consumer/pkg/storage"
 	"github.com/twmb/franz-go/pkg/kgo"
 )
 

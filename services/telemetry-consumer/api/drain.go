@@ -8,10 +8,10 @@ import (
 	"os"
 	"time"
 
-	"github.com/studyhub/telemetry-consumer/internal/config"
-	"github.com/studyhub/telemetry-consumer/internal/kafka"
-	"github.com/studyhub/telemetry-consumer/internal/pipeline"
-	"github.com/studyhub/telemetry-consumer/internal/storage"
+	"github.com/studyhub/telemetry-consumer/pkg/config"
+	"github.com/studyhub/telemetry-consumer/pkg/kafka"
+	"github.com/studyhub/telemetry-consumer/pkg/pipeline"
+	"github.com/studyhub/telemetry-consumer/pkg/storage"
 )
 
 // Handler is the Vercel Serverless Function entrypoint triggered daily by Vercel Cron.
