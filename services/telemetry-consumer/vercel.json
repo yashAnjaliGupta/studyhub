@@ -1,0 +1,14 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "functions": {
+    "api/drain.go": {
+      "maxDuration": 60
+    }
+  },
+  "crons": [
+    {
+      "path": "/api/drain",
+      "schedule": "0 0 * * *"
+    }
+  ]
+}
