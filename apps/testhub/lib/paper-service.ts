@@ -817,12 +817,42 @@ export function inferYear(str: string): number {
  * stores the canonical ExamPaper JSON as native BSON/JSONB into PostgreSQL,
  * and populates the database tables.
  */
+const inFlightExtractions = new Map<string, Promise<ProcessedPaper>>();
+
 export async function extractAndPopulatePaper(
   idOrRef: string,
   force: boolean = false,
   examParam?: string | null
 ): Promise<ProcessedPaper> {
   const decoded = decodeURIComponent(idOrRef).trim();
+  const dedupeKey = decoded.toLowerCase();
+
+  if (!force) {
+    const existingPromise = inFlightExtractions.get(dedupeKey);
+    if (existingPromise) {
+      console.log(`[PaperService] Reusing in-flight extraction for "${decoded}" (preventing duplicate run).`);
+      return existingPromise;
+    }
+  }
+
+  const runPromise = runExtractAndPopulatePaper(decoded, force, examParam).finally(() => {
+    if (inFlightExtractions.get(dedupeKey) === runPromise) {
+      inFlightExtractions.delete(dedupeKey);
+    }
+  });
+
+  if (!force) {
+    inFlightExtractions.set(dedupeKey, runPromise);
+  }
+
+  return runPromise;
+}
+
+async function runExtractAndPopulatePaper(
+  decoded: string,
+  force: boolean = false,
+  examParam?: string | null
+): Promise<ProcessedPaper> {
   const isNumeric = /^\d+$/.test(decoded);
 
   // 1. Locate the source paper record in File table
@@ -901,7 +931,7 @@ export async function extractAndPopulatePaper(
     throw new Error(`Cannot parse paper "${paperTitle}": No valid source PDF URL or local path found.`);
   }
 
-  console.log(`[PaperService] Executing Planner-Worker pipeline via microservice (http://localhost:8001)...`);
+  console.log(`[PaperService] Executing Planner-Worker pipeline via microservice (${process.env.PDF_PARSER_SERVICE_URL || 'http://localhost:8001'})...`);
   const serviceRes = await parsePdfWithService({
     pdfUrl: sourcePdfUrl || undefined,
     pdfPath: localPdfPath || undefined,

@@ -54,6 +54,8 @@ export async function extractPdfPagesText(pdfBuffer: Buffer): Promise<PageText[]
   return pages;
 }
 
+const inFlightEmbeddings = new Set<string>();
+
 export async function processDocumentEmbeddings({
   fileId,
   chapterId,
@@ -65,20 +67,23 @@ export async function processDocumentEmbeddings({
   pdfUrl: string;
   provider?: EmbeddingProvider;
 }): Promise<void> {
+  const lockKey = fileId ? `file:${fileId}` : chapterId ? `chapter:${chapterId}` : pdfUrl;
+  if (inFlightEmbeddings.has(lockKey)) {
+    console.log(`[Embeddings] Skipping duplicate run for ${lockKey} (already in flight).`);
+    return;
+  }
+  inFlightEmbeddings.add(lockKey);
+
   try {
     console.log(`[Embeddings] Starting extraction & vector generation for ${fileId ? `fileId: ${fileId}` : `chapterId: ${chapterId}`}`);
 
-    // 1. Fetch PDF buffer
-    const res = await fetch(pdfUrl);
-    console.log(pdfUrl)
+    // 1. Fetch PDF buffer (with 30s timeout so hung downloads don't stick in PROCESSING)
+    const res = await fetch(pdfUrl, { signal: AbortSignal.timeout(30000) });
     if (!res.ok) {
       throw new Error(`Failed to fetch PDF from ${pdfUrl}: ${res.statusText}`);
     }
-    console.log(res);
     const arrayBuffer = await res.arrayBuffer();
-    console.log(arrayBuffer)
     const pdfBuffer = Buffer.from(arrayBuffer);
-    console.log(pdfBuffer)
     // 2. Extract pages & chunks
     const pages = await extractPdfPagesText(pdfBuffer);
     console.log(`[Embeddings] Extracted ${pages.length} pages from PDF`);
@@ -110,59 +115,52 @@ export async function processDocumentEmbeddings({
       return;
     }
 
-    // 3. Batch generate embeddings using Provider
+    // 3. Batch generate embeddings using Provider (15 concurrent chunks per batch)
     console.log(`[Embeddings] Generating embeddings for ${flatChunks.length} chunks via ${provider.name}...`);
     const chunkTexts = flatChunks.map((c) => c.text);
-    const embeddings = await provider.generateBatchEmbeddings(chunkTexts, 5);
-    console.log("______________________________________");
-    // 4. Save PageEmbedding records into Database via raw SQL for pgvector
+    const embeddings = await provider.generateBatchEmbeddings(chunkTexts, 15);
+
+    // 4. Save PageEmbedding records into Database in batched multi-row inserts
     console.log(`[Embeddings] Saving ${embeddings.length} vector embeddings to pgvector DB...`);
 
-    for (let i = 0; i < flatChunks.length; i++) {
-      const chunk = flatChunks[i];
-      const vectorArray = embeddings[i];
-      if (!chunk || !vectorArray) continue;
+    if (fileId) {
+      await prisma.$executeRawUnsafe(`DELETE FROM "PageEmbedding" WHERE "fileId" = $1`, fileId);
+    } else if (chapterId) {
+      await prisma.$executeRawUnsafe(`DELETE FROM "PageEmbedding" WHERE "chapterId" = $1`, chapterId);
+    }
 
-      const vectorSqlStr = `[${vectorArray.join(",")}]`;
-      const id = `emb_${Date.now()}_${i}_${Math.random().toString(36).substring(2, 7)}`;
-      const sanitizedChunkText = sanitizeText(chunk.text);
+    const DB_BATCH_SIZE = 50;
+    const targetCol = fileId ? '"fileId"' : '"chapterId"';
+    const targetId = fileId ?? chapterId;
 
-      // Extract vector diagram SVGs if chunk contains visual / diagram indicators
-      const visuals = await extractVisualSvgForChunk(sanitizedChunkText);
-      const visualsJsonStr = visuals.visualsJson ? JSON.stringify(visuals.visualsJson) : null;
+    if (targetId !== undefined) {
+      for (let start = 0; start < flatChunks.length; start += DB_BATCH_SIZE) {
+        const end = Math.min(start + DB_BATCH_SIZE, flatChunks.length);
+        const valuesClauses: string[] = [];
+        const params: any[] = [];
+        let pIdx = 1;
 
-      if (fileId) {
-        await prisma.$executeRawUnsafe(
-          `INSERT INTO "PageEmbedding" (
-            "id", "fileId", "pageNumber", "chunkIndex", "text", 
-            "diagramSvg", "visualsJson", "hasVisuals", "embedding", "createdAt"
-          ) VALUES ($1, $2, $3, $4, $5, $6, CAST($7 AS jsonb), $8, $9::vector, NOW())`,
-          id,
-          fileId,
-          chunk.pageNumber,
-          chunk.chunkIndex,
-          sanitizedChunkText,
-          visuals.diagramSvg,
-          visualsJsonStr,
-          visuals.hasVisuals,
-          vectorSqlStr
-        );
-      } else if (chapterId) {
-        await prisma.$executeRawUnsafe(
-          `INSERT INTO "PageEmbedding" (
-            "id", "chapterId", "pageNumber", "chunkIndex", "text", 
-            "diagramSvg", "visualsJson", "hasVisuals", "embedding", "createdAt"
-          ) VALUES ($1, $2, $3, $4, $5, $6, CAST($7 AS jsonb), $8, $9::vector, NOW())`,
-          id,
-          chapterId,
-          chunk.pageNumber,
-          chunk.chunkIndex,
-          sanitizedChunkText,
-          visuals.diagramSvg,
-          visualsJsonStr,
-          visuals.hasVisuals,
-          vectorSqlStr
-        );
+        for (let i = start; i < end; i++) {
+          const chunk = flatChunks[i];
+          const vectorArray = embeddings[i];
+          if (!chunk || !vectorArray) continue;
+
+          const vectorSqlStr = `[${vectorArray.join(",")}]`;
+          const id = `emb_${Date.now()}_${i}_${Math.random().toString(36).substring(2, 7)}`;
+          const sanitizedChunkText = sanitizeText(chunk.text);
+
+          valuesClauses.push(
+            `($${pIdx++}, $${pIdx++}, $${pIdx++}, $${pIdx++}, $${pIdx++}, NULL, NULL, false, $${pIdx++}::vector, NOW())`
+          );
+          params.push(id, targetId, chunk.pageNumber, chunk.chunkIndex, sanitizedChunkText, vectorSqlStr);
+        }
+
+        if (valuesClauses.length > 0) {
+          await prisma.$executeRawUnsafe(
+            `INSERT INTO "PageEmbedding" ("id", ${targetCol}, "pageNumber", "chunkIndex", "text", "diagramSvg", "visualsJson", "hasVisuals", "embedding", "createdAt") VALUES ${valuesClauses.join(", ")}`,
+            ...params
+          );
+        }
       }
     }
 
@@ -173,7 +171,7 @@ export async function processDocumentEmbeddings({
     console.error(`[Embeddings] Processing failed:`, error);
     await updateDocStatus(prisma, fileId, chapterId, "FAILED");
   } finally {
-    await prisma.$disconnect();
+    inFlightEmbeddings.delete(lockKey);
   }
 }
 

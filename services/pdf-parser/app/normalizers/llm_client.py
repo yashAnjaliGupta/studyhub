@@ -77,7 +77,8 @@ class LLMClient:
                         err_msg = f"Anthropic '{model_id}' (attempt {attempt}): {e}"
                         logger.warning(f"[LLM Fallback Note] {err_msg}")
                         errors.append(err_msg)
-                        time.sleep(1.0 * attempt)
+                        if attempt < max_retries_per_model:
+                            time.sleep(0.3)
         else:
             logger.debug("[LLM] ANTHROPIC_API_KEY not set; skipping direct Anthropic API.")
 
@@ -108,7 +109,8 @@ class LLMClient:
                         err_msg = f"Bedrock '{model_id}' (attempt {attempt}): {e}"
                         logger.warning(f"[LLM Fallback Note] {err_msg}")
                         errors.append(err_msg)
-                        time.sleep(1.0 * attempt)
+                        if attempt < max_retries_per_model:
+                            time.sleep(0.3)
 
         # 2. Try Google Gemini API if GEMINI_API_KEY or GOOGLE_API_KEY is available
         gemini_key = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
@@ -135,7 +137,8 @@ class LLMClient:
                         err_msg = f"Gemini '{model_id}' (attempt {attempt}): {e}"
                         logger.warning(f"[LLM Fallback Note] {err_msg}")
                         errors.append(err_msg)
-                        time.sleep(1.0 * attempt)
+                        if attempt < max_retries_per_model:
+                            time.sleep(0.3)
         else:
             logger.debug("[LLM] GEMINI_API_KEY/GOOGLE_API_KEY not set; skipping Gemini fallback.")
 

@@ -158,7 +158,7 @@ export async function parsePdfWithService(params: {
         'Content-Type': 'application/json',
       },
       body: JSON.stringify(params),
-      signal: AbortSignal.timeout(60000), // 60s timeout for parallel workers
+      signal: AbortSignal.timeout(300000), // 5m timeout for full-paper parallel workers
     });
 
     if (!res.ok) {

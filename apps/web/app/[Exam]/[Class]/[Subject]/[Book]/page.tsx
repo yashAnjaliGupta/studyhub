@@ -124,23 +124,28 @@ export default async function ReaderPage({ params }: Props) {
 
     // Only process vector embeddings if user is signed in
     if (isLoggedIn) {
-      for (const ch of dbChapters) {
-        console.log("document processing status:", ch.status);
-        if (ch.status === "PENDING" || ch.status === "FAILED" || !ch.status) {
-          await client.bookChapter.update({
-            where: { id: ch.id },
-            data: { status: "PROCESSING" },
-          });
-          console.log("processing...")
-          const targetUrl = book.find((b) => b.chapterName === ch.chapterName)?.pdfUrl || ch.pdfUrl;
-          console.log("document processing started [PDF URL]:", targetUrl);
-          processDocumentEmbeddings({
-            chapterId: ch.id,
-            pdfUrl: targetUrl,
-          }).catch((err) => {
-            console.error(`[ReaderPage] Background embedding error for chapter ${ch.id}:`, err);
-          });
-        }
+      const pendingChapters = dbChapters.filter(
+        (ch) => ch.status === "PENDING" || ch.status === "FAILED" || !ch.status
+      );
+      if (pendingChapters.length > 0) {
+        await client.bookChapter.updateMany({
+          where: { id: { in: pendingChapters.map((ch) => ch.id) } },
+          data: { status: "PROCESSING" },
+        });
+        // Process chapters sequentially in a single background task instead of N parallel floods
+        void (async () => {
+          for (const ch of pendingChapters) {
+            const targetUrl = book.find((b) => b.chapterName === ch.chapterName)?.pdfUrl || ch.pdfUrl;
+            try {
+              await processDocumentEmbeddings({
+                chapterId: ch.id,
+                pdfUrl: targetUrl,
+              });
+            } catch (err) {
+              console.error(`[ReaderPage] Background embedding error for chapter ${ch.id}:`, err);
+            }
+          }
+        })();
       }
     }
   } else {

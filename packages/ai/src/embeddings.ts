@@ -46,12 +46,29 @@ export class TitanV2EmbeddingProvider implements EmbeddingProvider {
       body: JSON.stringify(payload),
     });
 
-    const response = await this.client.send(command);
-    const responseBody = JSON.parse(new TextDecoder().decode(response.body));
-    return responseBody.embedding;
+    let lastErr: unknown;
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      try {
+        const response = await this.client.send(command);
+        const responseBody = JSON.parse(new TextDecoder().decode(response.body));
+        return responseBody.embedding;
+      } catch (err: any) {
+        lastErr = err;
+        const isThrottle =
+          err?.name === "ThrottlingException" ||
+          err?.$metadata?.httpStatusCode === 429 ||
+          err?.$metadata?.httpStatusCode >= 500;
+        if (attempt < 3 && isThrottle) {
+          await new Promise((r) => setTimeout(r, 300 * attempt));
+          continue;
+        }
+        throw err;
+      }
+    }
+    throw lastErr;
   }
 
-  async generateBatchEmbeddings(texts: string[], batchSize = 5): Promise<number[][]> {
+  async generateBatchEmbeddings(texts: string[], batchSize = 15): Promise<number[][]> {
     const results: number[][] = new Array(texts.length);
 
     for (let i = 0; i < texts.length; i += batchSize) {
