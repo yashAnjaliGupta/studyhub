@@ -1,7 +1,13 @@
 import { ConverseCommand } from "@aws-sdk/client-bedrock-runtime";
 import { getBedrockClient } from "./bedrock";
+import {
+  ANTHROPIC_HAIKU_MODEL,
+  hasAnthropicApiKey,
+  invokeAnthropicMessages,
+} from "./anthropic";
 
 export * from "./bedrock";
+export * from "./anthropic";
 export * from "./embeddings";
 
 // Exam-specific AI configuration
@@ -37,14 +43,34 @@ export const defaultExamAIConfig: ExamAIConfig = {
   topP: 0.9,
 };
 
-// Helper to invoke Bedrock model for exam-specific tasks
+// Helper to invoke Anthropic Claude Haiku 5.5 first, then fall back to AWS Bedrock
 export async function invokeExamModel(
   prompt: string,
   config: Partial<ExamAIConfig> = defaultExamAIConfig
 ): Promise<string> {
-  const client = getBedrockClient();
   const finalConfig: ExamAIConfig = { ...defaultExamAIConfig, ...config };
+  let lastError: any = null;
 
+  // 1. First attempt: Direct Anthropic API (Claude Haiku 5.5)
+  if (hasAnthropicApiKey()) {
+    try {
+      const text = await invokeAnthropicMessages({
+        model: ANTHROPIC_HAIKU_MODEL,
+        messages: [{ role: "user", content: prompt }],
+        maxTokens: finalConfig.maxTokens,
+        temperature: finalConfig.temperature ?? 0.2,
+      });
+      if (text) {
+        return text;
+      }
+    } catch (err: any) {
+      lastError = err;
+      console.warn(`[AI] Anthropic ${ANTHROPIC_HAIKU_MODEL} invocation warning:`, err?.message || err);
+    }
+  }
+
+  // 2. Fallback: AWS Bedrock models
+  const client = getBedrockClient();
   const modelsToTry = Array.from(
     new Set([
       finalConfig.modelId,
@@ -53,7 +79,6 @@ export async function invokeExamModel(
     ].filter(Boolean))
   );
 
-  let lastError: any = null;
   for (const modelId of modelsToTry) {
     try {
       const inferenceConfig: any = {
@@ -91,7 +116,7 @@ export async function invokeExamModel(
     }
   }
 
-  throw lastError || new Error("All Bedrock AI models failed to return a response.");
+  throw lastError || new Error("All Anthropic and Bedrock AI models failed to return a response.");
 }
 
 // Exam-specific AI service functions

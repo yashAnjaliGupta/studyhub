@@ -1,4 +1,4 @@
-﻿version: '3.8'
+version: '3.8'
 services:
   postgres:
     image: pgvector/pgvector:pg16
@@ -36,6 +36,31 @@ services:
       KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
       # Other settings
       KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+
+  telemetry-consumer:
+    build:
+      context: ./services/telemetry-consumer
+      dockerfile: Dockerfile
+    container_name: studyhub_telemetry_consumer
+    restart: unless-stopped
+    depends_on:
+      - kafka
+    ports:
+      - 8080:8080
+    environment:
+      KAFKA_BROKERS: kafka:9092
+      KAFKA_TOPICS: ${KAFKA_TOPICS:-studyhub-telemetry,testhub-telemetry,exam-telemetry,web_telemetry}
+      KAFKA_CONSUMER_GROUP: ${KAFKA_CONSUMER_GROUP:-studyhub-telemetry-consumer}
+      TELEMETRY_DB_DRIVER: ${TELEMETRY_DB_DRIVER:-s3}
+      AWS_REGION: ${AWS_REGION:-ap-south-1}
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
+      S3_TELEMETRY_BUCKET: ${S3_TELEMETRY_BUCKET:-studyhub-telemetry-logs}
+      S3_TELEMETRY_PREFIX: ${S3_TELEMETRY_PREFIX:-telemetry}
+      TELEMETRY_POSTGRES_DSN: ${TELEMETRY_POSTGRES_DSN:-postgres://postgres:password@postgres:5432/studybyd?sslmode=disable}
+      WORKER_COUNT: ${WORKER_COUNT:-8}
+      BATCH_SIZE: ${BATCH_SIZE:-2000}
+      FLUSH_INTERVAL: ${FLUSH_INTERVAL:-30s}
 
 volumes:
   postgres_data:

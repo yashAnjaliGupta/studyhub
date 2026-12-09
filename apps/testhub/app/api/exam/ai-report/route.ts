@@ -1,7 +1,12 @@
 import { NextResponse } from 'next/server';
 import { prisma } from '@repo/db/client';
 import { redis } from '../../../../lib/redis';
-import { getBedrockClient } from '@repo/ai';
+import {
+  ANTHROPIC_HAIKU_MODEL,
+  getBedrockClient,
+  hasAnthropicApiKey,
+  openAnthropicMessageStream,
+} from '@repo/ai';
 import { ConverseStreamCommand } from '@aws-sdk/client-bedrock-runtime';
 import type { HumanReadableExamReport } from '@repo/exam-core';
 import { getServerSession, authOptions } from '@repo/auth';
@@ -108,56 +113,82 @@ Write a sharp, empathetic, and highly personalized Diagnostic Coaching Report in
 Keep it direct, professional, motivating, structured, and free of fluff.
 `;
 
-    // 3. Invoke Claude / Bedrock with streaming response (trying active Bedrock models)
-    const client = getBedrockClient();
-    const candidateModels = [
-      'anthropic.claude-3-5-sonnet-20240620-v1:0',
-      'anthropic.claude-3-haiku-20240307-v1:0',
-      'us.anthropic.claude-3-5-sonnet-20241022-v2:0',
-      'amazon.nova-lite-v1:0'
-    ];
-
-    let response = null;
-    let selectedModel = '';
-
-    for (const mId of candidateModels) {
+    // 3. Invoke Anthropic Claude Haiku 5.5 first, then fall back to AWS Bedrock streaming
+    let anthropicStream: AsyncGenerator<string, void, unknown> | null = null;
+    if (hasAnthropicApiKey()) {
       try {
-        const cmd = new ConverseStreamCommand({
-          modelId: mId,
-          messages: [{ role: 'user', content: [{ text: prompt }] }],
-          inferenceConfig: {
-            maxTokens: 1200,
-            temperature: 0.4,
-            topP: 0.9,
-          },
+        anthropicStream = await openAnthropicMessageStream({
+          model: ANTHROPIC_HAIKU_MODEL,
+          messages: [{ role: 'user', content: prompt }],
+          maxTokens: 1200,
+          temperature: 0.4,
         });
-        response = await client.send(cmd);
-        selectedModel = mId;
-        break;
-      } catch (mErr: any) {
-        console.warn(`[AIReportAPI] Model ${mId} failed:`, mErr?.message || mErr);
+        console.log(`[AIReportAPI] Streaming AI report using Anthropic model: ${ANTHROPIC_HAIKU_MODEL}`);
+      } catch (anthropicErr: any) {
+        console.warn(`[AIReportAPI] Anthropic ${ANTHROPIC_HAIKU_MODEL} failed, falling back to AWS Bedrock:`, anthropicErr?.message || anthropicErr);
       }
     }
 
-    if (!response) {
-      return NextResponse.json({ error: 'Failed to find active Bedrock model in current region' }, { status: 500 });
+    let response: any = null;
+    let selectedModel = '';
+
+    if (!anthropicStream) {
+      const client = getBedrockClient();
+      const candidateModels = [
+        'us.anthropic.claude-haiku-4-5-20251001-v1:0',
+        'anthropic.claude-3-5-sonnet-20240620-v1:0',
+        'anthropic.claude-3-haiku-20240307-v1:0',
+        'us.anthropic.claude-3-5-sonnet-20241022-v2:0',
+        'amazon.nova-lite-v1:0'
+      ];
+
+      for (const mId of candidateModels) {
+        try {
+          const cmd = new ConverseStreamCommand({
+            modelId: mId,
+            messages: [{ role: 'user', content: [{ text: prompt }] }],
+            inferenceConfig: {
+              maxTokens: 1200,
+              temperature: 0.4,
+              topP: 0.9,
+            },
+          });
+          response = await client.send(cmd);
+          selectedModel = mId;
+          break;
+        } catch (mErr: any) {
+          console.warn(`[AIReportAPI] Model ${mId} failed:`, mErr?.message || mErr);
+        }
+      }
+
+      if (!response) {
+        return NextResponse.json({ error: 'Failed to find active AI model in Anthropic or Bedrock' }, { status: 500 });
+      }
+
+      console.log(`[AIReportAPI] Streaming AI report using Bedrock model: ${selectedModel}`);
     }
 
-    console.log(`[AIReportAPI] Streaming AI report using Bedrock model: ${selectedModel}`);
     const encoder = new TextEncoder();
 
     const stream = new ReadableStream({
       async start(controller) {
-        if (!response.stream) {
-          controller.close();
-          return;
-        }
         let fullAiText = '';
-        for await (const chunk of response.stream) {
-          if (chunk.contentBlockDelta?.delta?.text) {
-            const piece = chunk.contentBlockDelta.delta.text;
+        if (anthropicStream) {
+          for await (const piece of anthropicStream) {
             fullAiText += piece;
             controller.enqueue(encoder.encode(piece));
+          }
+        } else {
+          if (!response?.stream) {
+            controller.close();
+            return;
+          }
+          for await (const chunk of response.stream) {
+            if (chunk.contentBlockDelta?.delta?.text) {
+              const piece = chunk.contentBlockDelta.delta.text;
+              fullAiText += piece;
+              controller.enqueue(encoder.encode(piece));
+            }
           }
         }
         controller.close();

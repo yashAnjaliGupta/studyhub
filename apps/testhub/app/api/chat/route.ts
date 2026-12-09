@@ -3,6 +3,11 @@ import {
   BedrockRuntimeClient,
   ConverseCommand,
 } from '@aws-sdk/client-bedrock-runtime';
+import {
+  ANTHROPIC_HAIKU_MODEL,
+  hasAnthropicApiKey,
+  invokeAnthropicMessages,
+} from '@repo/ai';
 
 export const dynamic = 'force-dynamic';
 
@@ -43,7 +48,6 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: 'A query or messages array is required' }, { status: 400 });
     }
 
-    const client = getBedrockClient();
     const ctx = contextData || {};
     const subject = ctx.subject || 'All Subjects';
     const topic = ctx.topic || 'General Practice';
@@ -75,33 +79,40 @@ Your Mission:
 6. Be concise, highly professional, encouraging, and academically rigorous.`;
     }
 
+    const anthropicMessages = chatMessages.map((m: any) => ({
+      role: m.role === 'assistant' ? ('assistant' as const) : ('user' as const),
+      content: String(m.content || ''),
+    }));
+
     const bedrockMessages: Array<{ role: 'user' | 'assistant'; content: Array<{ text: string }> }> =
-      chatMessages.map((m: any) => ({
-        role: m.role === 'assistant' ? ('assistant' as const) : ('user' as const),
-        content: [{ text: String(m.content || '') }],
+      anthropicMessages.map((m) => ({
+        role: m.role,
+        content: [{ text: m.content }],
       }));
 
     let reply = '';
 
-    // Primary: Amazon Nova Lite
-    try {
-      const command = new ConverseCommand({
-        modelId: 'amazon.nova-lite-v1:0',
-        system: [{ text: systemPrompt }],
-        messages: bedrockMessages,
-        inferenceConfig: {
+    // 1. Primary: Direct Anthropic API (Claude Haiku 5.5)
+    if (hasAnthropicApiKey()) {
+      try {
+        reply = await invokeAnthropicMessages({
+          model: ANTHROPIC_HAIKU_MODEL,
+          system: systemPrompt,
+          messages: anthropicMessages,
           maxTokens: 1200,
           temperature: 0.6,
-        },
-      });
-      const response = await client.send(command);
-      reply = response.output?.message?.content?.[0]?.text || '';
-    } catch (novaErr: any) {
-      console.warn('[TestHubChat] Nova Lite fallback, trying Claude 3.5 Haiku...', novaErr?.message);
-      // Secondary Fallback: Claude 3.5 Haiku
+        });
+      } catch (anthropicErr: any) {
+        console.warn('[TestHubChat] Anthropic fallback to AWS Bedrock...', anthropicErr?.message);
+      }
+    }
+
+    // 2. Fallback: AWS Bedrock (Amazon Nova Lite -> Claude Haiku)
+    if (!reply) {
+      const client = getBedrockClient();
       try {
-        const haikuCommand = new ConverseCommand({
-          modelId: 'us.anthropic.claude-haiku-4-5-20251001-v1:0',
+        const command = new ConverseCommand({
+          modelId: 'amazon.nova-lite-v1:0',
           system: [{ text: systemPrompt }],
           messages: bedrockMessages,
           inferenceConfig: {
@@ -109,10 +120,25 @@ Your Mission:
             temperature: 0.6,
           },
         });
-        const response = await client.send(haikuCommand);
+        const response = await client.send(command);
         reply = response.output?.message?.content?.[0]?.text || '';
-      } catch (haikuErr: any) {
-        console.error('[TestHubChat] Bedrock invocation error:', haikuErr?.message);
+      } catch (novaErr: any) {
+        console.warn('[TestHubChat] Nova Lite fallback, trying Bedrock Claude Haiku...', novaErr?.message);
+        try {
+          const haikuCommand = new ConverseCommand({
+            modelId: 'us.anthropic.claude-haiku-4-5-20251001-v1:0',
+            system: [{ text: systemPrompt }],
+            messages: bedrockMessages,
+            inferenceConfig: {
+              maxTokens: 1200,
+              temperature: 0.6,
+            },
+          });
+          const response = await client.send(haikuCommand);
+          reply = response.output?.message?.content?.[0]?.text || '';
+        } catch (haikuErr: any) {
+          console.error('[TestHubChat] Bedrock invocation error:', haikuErr?.message);
+        }
       }
     }
 

@@ -13,11 +13,16 @@ class LLMClient:
     and bulletproof JSON parsing.
     
     Priority Order:
-    1. AWS Bedrock Claude 4.5 Haiku
-    2. AWS Bedrock Claude 3.5 Sonnet (higher intelligence fallback)
-    3. Google Gemini (gemini-2.5-flash / gemini-2.0-flash / gemini-1.5-flash) if API key present
+    1. Direct Anthropic API (Claude Haiku 5.5: claude-haiku-5-5)
+    2. AWS Bedrock Claude 4.5 Haiku
+    3. AWS Bedrock Claude 3.5 Sonnet (higher intelligence fallback)
     4. AWS Bedrock Claude 3.5 Haiku
+    5. Google Gemini (gemini-2.5-flash / gemini-2.0-flash / gemini-1.5-flash) if API key present
     """
+
+    ANTHROPIC_MODELS = [
+        "claude-haiku-5-5",
+    ]
 
     BEDROCK_MODELS = [
         "us.anthropic.claude-haiku-4-5-20251001-v1:0",
@@ -47,7 +52,36 @@ class LLMClient:
         """
         errors = []
 
-        # 1. Try AWS Bedrock Models
+        # 1. Try Direct Anthropic API (Claude Haiku 5.5)
+        anthropic_key = (os.environ.get("ANTHROPIC_API_KEY") or "").strip()
+        if anthropic_key and anthropic_key != "your-anthropic-api-key":
+            for model_id in cls.ANTHROPIC_MODELS:
+                for attempt in range(1, max_retries_per_model + 1):
+                    try:
+                        logger.info(f"[LLM] Anthropic attempt {attempt}/{max_retries_per_model} via '{model_id}'...")
+                        raw_text = cls._call_anthropic(
+                            model_id=model_id,
+                            api_key=anthropic_key,
+                            prompt=prompt,
+                            system_prompt=system_prompt,
+                            max_tokens=max_tokens,
+                            temperature=temperature
+                        )
+                        parsed = cls._clean_and_parse_json(raw_text)
+                        if parsed and isinstance(parsed, dict):
+                            logger.info(f"[LLM] Success via Anthropic '{model_id}'.")
+                            return parsed
+                        else:
+                            raise ValueError(f"Extracted JSON was empty or not a dict (got {type(parsed)})")
+                    except Exception as e:
+                        err_msg = f"Anthropic '{model_id}' (attempt {attempt}): {e}"
+                        logger.warning(f"[LLM Fallback Note] {err_msg}")
+                        errors.append(err_msg)
+                        time.sleep(1.0 * attempt)
+        else:
+            logger.debug("[LLM] ANTHROPIC_API_KEY not set; skipping direct Anthropic API.")
+
+        # 2. Try AWS Bedrock Models
         aws_region = os.environ.get("AWS_REGION", "us-east-1")
         has_aws = bool(os.environ.get("AWS_ACCESS_KEY_ID") and os.environ.get("AWS_SECRET_ACCESS_KEY"))
 
@@ -111,6 +145,41 @@ class LLMClient:
             f"All LLM extraction providers failed. To maintain 100% correctness, no partial regex fallback was used.\n"
             f"Failure reasons:{fail_summary}"
         )
+
+    @classmethod
+    def _call_anthropic(
+        cls,
+        model_id: str,
+        api_key: str,
+        prompt: str,
+        system_prompt: Optional[str],
+        max_tokens: int,
+        temperature: float
+    ) -> str:
+        import httpx
+        url = "https://api.anthropic.com/v1/messages"
+        headers = {
+            "x-api-key": api_key,
+            "anthropic-version": "2023-06-01",
+            "content-type": "application/json",
+        }
+        payload: Dict[str, Any] = {
+            "model": model_id,
+            "max_tokens": max_tokens,
+            "messages": [{"role": "user", "content": prompt}],
+        }
+        if "5-5" not in model_id:
+            payload["temperature"] = temperature
+        if system_prompt:
+            payload["system"] = system_prompt
+
+        with httpx.Client(timeout=120.0) as client:
+            resp = client.post(url, headers=headers, json=payload)
+            if resp.status_code != 200:
+                raise RuntimeError(f"Anthropic API returned HTTP {resp.status_code}: {resp.text[:300]}")
+            data = resp.json()
+            blocks = data.get("content", [])
+            return "".join(b.get("text", "") for b in blocks if b.get("type") == "text")
 
     @classmethod
     def _call_bedrock(

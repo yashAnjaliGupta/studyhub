@@ -102,10 +102,12 @@ class Planner:
         year_hint: Optional[int],
         paper_title_hint: Optional[str]
     ) -> Optional[DocumentBlueprint]:
+        anthropic_key = (os.environ.get("ANTHROPIC_API_KEY") or "").strip()
+        has_anthropic = bool(anthropic_key and anthropic_key != "your-anthropic-api-key")
         has_aws = bool(os.environ.get("AWS_ACCESS_KEY_ID") and os.environ.get("AWS_SECRET_ACCESS_KEY"))
         has_gemini = bool(os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY"))
-        if not (has_aws or has_gemini):
-            logger.warning("[Planner] Neither AWS Bedrock nor Gemini credentials found in environment.")
+        if not (has_anthropic or has_aws or has_gemini):
+            logger.warning("[Planner] Neither Anthropic, AWS Bedrock, nor Gemini credentials found in environment.")
             return None
 
         logger.info("[Planner] Invoking multi-model LLM Client for Document Blueprint...")

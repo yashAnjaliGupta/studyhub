@@ -45,6 +45,9 @@ if _root_env.exists():
     load_dotenv(dotenv_path=_root_env)
 
 active_providers = []
+anthropic_key = (os.environ.get("ANTHROPIC_API_KEY") or "").strip()
+if anthropic_key and anthropic_key != "your-anthropic-api-key":
+    active_providers.append("Anthropic Claude Haiku 5.5")
 if os.environ.get("AWS_ACCESS_KEY_ID"):
     active_providers.append(f"AWS Bedrock ({os.environ.get('AWS_REGION', 'us-east-1')})")
 if os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY"):
@@ -53,7 +56,7 @@ if os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY"):
 if active_providers:
     logger.info(f"[PDF PARSER] High-fidelity LLM engines active: {', '.join(active_providers)}")
 else:
-    logger.warning("[PDF PARSER] No LLM credentials found (AWS_ACCESS_KEY_ID or GEMINI_API_KEY).")
+    logger.warning("[PDF PARSER] No LLM credentials found (ANTHROPIC_API_KEY, AWS_ACCESS_KEY_ID, or GEMINI_API_KEY).")
 
 
 from .schemas import (

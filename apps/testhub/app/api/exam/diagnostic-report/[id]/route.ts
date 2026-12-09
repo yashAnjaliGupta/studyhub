@@ -1,7 +1,12 @@
 import { NextResponse } from 'next/server';
 import { prisma } from '@repo/db/client';
 import { redis } from '../../../../../lib/redis';
-import { getBedrockClient } from '@repo/ai';
+import {
+  ANTHROPIC_HAIKU_MODEL,
+  getBedrockClient,
+  hasAnthropicApiKey,
+  invokeAnthropicMessages,
+} from '@repo/ai';
 import { ConverseCommand } from '@aws-sdk/client-bedrock-runtime';
 import { evaluateAttempt } from '../../../../../lib/exam-session';
 import { getPaperFromDatabase } from '../../../../../lib/paper-service';
@@ -73,14 +78,14 @@ async function getAttemptSession(id: string) {
 }
 
 /**
- * Enrich baseline report using Bedrock LLM with structured JSON output
+ * Enrich baseline report using Anthropic Claude Haiku 5.5 first, then AWS Bedrock LLM with structured JSON output
  */
 async function enrichDiagnosticReportWithLLM(
   baseReport: CompleteDiagnosticReport
 ): Promise<CompleteDiagnosticReport> {
   try {
-    const client = getBedrockClient();
     const candidateModels = [
+      'us.anthropic.claude-haiku-4-5-20251001-v1:0',
       'anthropic.claude-3-5-sonnet-20240620-v1:0',
       'anthropic.claude-3-haiku-20240307-v1:0',
       'us.anthropic.claude-3-5-sonnet-20241022-v2:0',
@@ -136,54 +141,81 @@ OUTPUT FORMAT: Return ONLY valid JSON with this shape (no markdown fences, no ex
 }
 `;
 
-    for (const mId of candidateModels) {
-      try {
-        const cmd = new ConverseCommand({
-          modelId: mId,
-          messages: [{ role: 'user', content: [{ text: prompt }] }],
-          inferenceConfig: {
-            maxTokens: 1800,
-            temperature: 0.3,
-            topP: 0.9,
-          },
+    const applyEnrichmentText = (text: string) => {
+      const cleaned = text.replace(/```json/g, '').replace(/```/g, '').trim();
+      const parsed = JSON.parse(cleaned);
+
+      // Merge LLM insights into base report
+      if (parsed.studentArchetype) baseReport.overview.studentArchetype = parsed.studentArchetype;
+      if (parsed.executiveSummary) baseReport.overview.executiveSummary = parsed.executiveSummary;
+      if (Array.isArray(parsed.topStrengths) && parsed.topStrengths.length > 0) baseReport.overview.topStrengths = parsed.topStrengths;
+      if (Array.isArray(parsed.topOpportunities) && parsed.topOpportunities.length > 0) baseReport.overview.topOpportunities = parsed.topOpportunities;
+      if (Array.isArray(parsed.threeGoldenRules) && parsed.threeGoldenRules.length > 0) baseReport.overview.threeGoldenRules = parsed.threeGoldenRules;
+
+      if (parsed.subjectDiagnoses) {
+        baseReport.subjects.forEach((subj) => {
+          if (parsed.subjectDiagnoses[subj.subject]) {
+            subj.diagnosis = parsed.subjectDiagnoses[subj.subject];
+          }
         });
-        const res = await client.send(cmd);
-        const text = res.output?.message?.content?.[0]?.text;
+      }
+
+      if (Array.isArray(parsed.questionInsights)) {
+        parsed.questionInsights.forEach((insight: any) => {
+          const matchedQ = baseReport.questions.find((q) => q.sequenceNum === insight.sequenceNum);
+          if (matchedQ) {
+            if (insight.whatHappened) matchedQ.whatHappened = insight.whatHappened;
+            if (insight.whereDidItGoWrong) matchedQ.whereDidItGoWrong = insight.whereDidItGoWrong;
+            if (Array.isArray(insight.actionableChecklist)) matchedQ.actionableChecklist = insight.actionableChecklist;
+          }
+        });
+      }
+    };
+
+    // 1. Primary: Direct Anthropic API (Claude Haiku 5.5)
+    let enriched = false;
+    if (hasAnthropicApiKey()) {
+      try {
+        const text = await invokeAnthropicMessages({
+          model: ANTHROPIC_HAIKU_MODEL,
+          messages: [{ role: 'user', content: prompt }],
+          maxTokens: 1800,
+          temperature: 0.3,
+        });
         if (text) {
-          const cleaned = text.replace(/```json/g, '').replace(/```/g, '').trim();
-          const parsed = JSON.parse(cleaned);
-
-          // Merge LLM insights into base report
-          if (parsed.studentArchetype) baseReport.overview.studentArchetype = parsed.studentArchetype;
-          if (parsed.executiveSummary) baseReport.overview.executiveSummary = parsed.executiveSummary;
-          if (Array.isArray(parsed.topStrengths) && parsed.topStrengths.length > 0) baseReport.overview.topStrengths = parsed.topStrengths;
-          if (Array.isArray(parsed.topOpportunities) && parsed.topOpportunities.length > 0) baseReport.overview.topOpportunities = parsed.topOpportunities;
-          if (Array.isArray(parsed.threeGoldenRules) && parsed.threeGoldenRules.length > 0) baseReport.overview.threeGoldenRules = parsed.threeGoldenRules;
-
-          if (parsed.subjectDiagnoses) {
-            baseReport.subjects.forEach((subj) => {
-              if (parsed.subjectDiagnoses[subj.subject]) {
-                subj.diagnosis = parsed.subjectDiagnoses[subj.subject];
-              }
-            });
-          }
-
-          if (Array.isArray(parsed.questionInsights)) {
-            parsed.questionInsights.forEach((insight: any) => {
-              const matchedQ = baseReport.questions.find((q) => q.sequenceNum === insight.sequenceNum);
-              if (matchedQ) {
-                if (insight.whatHappened) matchedQ.whatHappened = insight.whatHappened;
-                if (insight.whereDidItGoWrong) matchedQ.whereDidItGoWrong = insight.whereDidItGoWrong;
-                if (Array.isArray(insight.actionableChecklist)) matchedQ.actionableChecklist = insight.actionableChecklist;
-              }
-            });
-          }
-
-          console.log(`[DiagnosticReportAPI] Successfully enriched diagnostic report with LLM model ${mId}`);
-          break;
+          applyEnrichmentText(text);
+          console.log(`[DiagnosticReportAPI] Successfully enriched diagnostic report with Anthropic model ${ANTHROPIC_HAIKU_MODEL}`);
+          enriched = true;
         }
-      } catch (err: any) {
-        console.warn(`[DiagnosticReportAPI] Model ${mId} failed:`, err?.message || err);
+      } catch (anthropicErr: any) {
+        console.warn(`[DiagnosticReportAPI] Anthropic ${ANTHROPIC_HAIKU_MODEL} failed, falling back to AWS Bedrock:`, anthropicErr?.message || anthropicErr);
+      }
+    }
+
+    // 2. Fallback: AWS Bedrock
+    if (!enriched) {
+      const client = getBedrockClient();
+      for (const mId of candidateModels) {
+        try {
+          const cmd = new ConverseCommand({
+            modelId: mId,
+            messages: [{ role: 'user', content: [{ text: prompt }] }],
+            inferenceConfig: {
+              maxTokens: 1800,
+              temperature: 0.3,
+              topP: 0.9,
+            },
+          });
+          const res = await client.send(cmd);
+          const text = res.output?.message?.content?.[0]?.text;
+          if (text) {
+            applyEnrichmentText(text);
+            console.log(`[DiagnosticReportAPI] Successfully enriched diagnostic report with LLM model ${mId}`);
+            break;
+          }
+        } catch (err: any) {
+          console.warn(`[DiagnosticReportAPI] Model ${mId} failed:`, err?.message || err);
+        }
       }
     }
   } catch (err) {

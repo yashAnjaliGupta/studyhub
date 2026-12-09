@@ -1,7 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@repo/db/client";
 import { BedrockRuntimeClient, ConverseStreamCommand, InvokeModelCommand } from "@aws-sdk/client-bedrock-runtime";
-import { TitanV2EmbeddingProvider } from "@repo/ai";
+import {
+  ANTHROPIC_HAIKU_MODEL,
+  TitanV2EmbeddingProvider,
+  hasAnthropicApiKey,
+  openAnthropicMessageStream,
+} from "@repo/ai";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@repo/auth";
 import { redis } from "../../../lib/redis";
@@ -382,19 +387,7 @@ STUDENT'S RECENT EXAM DIAGNOSIS (Use subtly to reinforce struggle areas):
         try {
           let streamHandled = false;
 
-          // A) AWS Bedrock
-          const accessKeyId = process.env.AWS_BEDROCK_ACCESS_KEY_ID || process.env.AWS_ACCESS_KEY_ID;
-          const secretAccessKey = process.env.AWS_BEDROCK_SECRET_ACCESS_KEY || process.env.AWS_SECRET_ACCESS_KEY;
-          const region = process.env.AWS_BEDROCK_REGION || process.env.AWS_REGION || "us-east-1";
-
-          if (accessKeyId && secretAccessKey) {
-            try {
-              const bedrockClient = new BedrockRuntimeClient({
-                region,
-                credentials: { accessKeyId, secretAccessKey },
-              });
-
-              const systemInstruction = `You are an expert AI Study Assistant for Students.
+          const systemInstruction = `You are an expert AI Study Assistant for Students.
 You are given the COMPLETE context of an ENTIRE study chapter/question paper across all its pages.
 Answer the user's question thoroughly, intelligently, and accurately based on the WHOLE document context.
 ${studentExamContext}
@@ -409,6 +402,42 @@ ${studentExamContext ? "6. If the student asks about a concept overlapping with 
 
 Complete Chapter Context:
 ${promptContext}`;
+
+          // A) Direct Anthropic API (Claude Haiku 5.5)
+          if (hasAnthropicApiKey()) {
+            try {
+              const anthropicStream = await openAnthropicMessageStream({
+                model: ANTHROPIC_HAIKU_MODEL,
+                system: systemInstruction,
+                messages: [{ role: "user", content: query }],
+                maxTokens: 2048,
+                temperature: 0.2,
+              });
+
+              for await (const textChunk of anthropicStream) {
+                controller.enqueue(encoder.encode(textChunk));
+                streamHandled = true;
+              }
+
+              if (streamHandled) {
+                console.log(`[Chat API] Streamed answer using Anthropic model: ${ANTHROPIC_HAIKU_MODEL}`);
+              }
+            } catch (anthropicErr: any) {
+              console.warn(`[Chat API] Anthropic ${ANTHROPIC_HAIKU_MODEL} warning:`, anthropicErr?.message || anthropicErr);
+            }
+          }
+
+          // B) AWS Bedrock
+          const accessKeyId = process.env.AWS_BEDROCK_ACCESS_KEY_ID || process.env.AWS_ACCESS_KEY_ID;
+          const secretAccessKey = process.env.AWS_BEDROCK_SECRET_ACCESS_KEY || process.env.AWS_SECRET_ACCESS_KEY;
+          const region = process.env.AWS_BEDROCK_REGION || process.env.AWS_REGION || "us-east-1";
+
+          if (!streamHandled && accessKeyId && secretAccessKey) {
+            try {
+              const bedrockClient = new BedrockRuntimeClient({
+                region,
+                credentials: { accessKeyId, secretAccessKey },
+              });
 
               const bedrockModels = [
                 "us.anthropic.claude-haiku-4-5-20251001-v1:0",
