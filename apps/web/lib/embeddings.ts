@@ -8,7 +8,14 @@ import {
   type PageChunk,
   type PageText,
 } from "@repo/ai";
-import { ConverseCommand } from "@aws-sdk/client-bedrock-runtime";
+import {
+  clearEmbeddingProgress,
+  getEmbeddingLockKey,
+  isEmbeddingInFlight,
+  markEmbeddingInFlight,
+  setEmbeddingProgress,
+  unmarkEmbeddingInFlight,
+} from "./embedding-progress";
 
 export {
   sanitizeText,
@@ -54,8 +61,6 @@ export async function extractPdfPagesText(pdfBuffer: Buffer): Promise<PageText[]
   return pages;
 }
 
-const inFlightEmbeddings = new Set<string>();
-
 export async function processDocumentEmbeddings({
   fileId,
   chapterId,
@@ -67,15 +72,21 @@ export async function processDocumentEmbeddings({
   pdfUrl: string;
   provider?: EmbeddingProvider;
 }): Promise<void> {
-  const lockKey = fileId ? `file:${fileId}` : chapterId ? `chapter:${chapterId}` : pdfUrl;
-  if (inFlightEmbeddings.has(lockKey)) {
+  const lockKey = getEmbeddingLockKey(fileId, chapterId) ?? pdfUrl;
+  if (isEmbeddingInFlight(lockKey)) {
     console.log(`[Embeddings] Skipping duplicate run for ${lockKey} (already in flight).`);
     return;
   }
-  inFlightEmbeddings.add(lockKey);
+  markEmbeddingInFlight(lockKey);
 
   try {
     console.log(`[Embeddings] Starting extraction & vector generation for ${fileId ? `fileId: ${fileId}` : `chapterId: ${chapterId}`}`);
+    setEmbeddingProgress(lockKey, {
+      percent: 5,
+      processed: 0,
+      total: 0,
+      stage: "Downloading PDF...",
+    });
 
     // 1. Fetch PDF buffer (with 30s timeout so hung downloads don't stick in PROCESSING)
     const res = await fetch(pdfUrl, { signal: AbortSignal.timeout(30000) });
@@ -84,7 +95,14 @@ export async function processDocumentEmbeddings({
     }
     const arrayBuffer = await res.arrayBuffer();
     const pdfBuffer = Buffer.from(arrayBuffer);
+
     // 2. Extract pages & chunks
+    setEmbeddingProgress(lockKey, {
+      percent: 10,
+      processed: 0,
+      total: 0,
+      stage: "Extracting text & chunks...",
+    });
     const pages = await extractPdfPagesText(pdfBuffer);
     console.log(`[Embeddings] Extracted ${pages.length} pages from PDF`);
 
@@ -117,11 +135,32 @@ export async function processDocumentEmbeddings({
 
     // 3. Batch generate embeddings using Provider (15 concurrent chunks per batch)
     console.log(`[Embeddings] Generating embeddings for ${flatChunks.length} chunks via ${provider.name}...`);
+    setEmbeddingProgress(lockKey, {
+      percent: 12,
+      processed: 0,
+      total: flatChunks.length,
+      stage: "Generating AI embeddings...",
+    });
+
     const chunkTexts = flatChunks.map((c) => c.text);
-    const embeddings = await provider.generateBatchEmbeddings(chunkTexts, 15);
+    const embeddings = await provider.generateBatchEmbeddings(chunkTexts, 15, (completed, total) => {
+      const ratio = total > 0 ? completed / total : 1;
+      setEmbeddingProgress(lockKey, {
+        percent: 12 + ratio * 73, // 12% -> 85%
+        processed: completed,
+        total,
+        stage: `Generating AI embeddings (${completed}/${total})...`,
+      });
+    });
 
     // 4. Save PageEmbedding records into Database in batched multi-row inserts
     console.log(`[Embeddings] Saving ${embeddings.length} vector embeddings to pgvector DB...`);
+    setEmbeddingProgress(lockKey, {
+      percent: 86,
+      processed: flatChunks.length,
+      total: flatChunks.length,
+      stage: "Saving vectors to database...",
+    });
 
     if (fileId) {
       await prisma.$executeRawUnsafe(`DELETE FROM "PageEmbedding" WHERE "fileId" = $1`, fileId);
@@ -160,18 +199,32 @@ export async function processDocumentEmbeddings({
             `INSERT INTO "PageEmbedding" ("id", ${targetCol}, "pageNumber", "chunkIndex", "text", "diagramSvg", "visualsJson", "hasVisuals", "embedding", "createdAt") VALUES ${valuesClauses.join(", ")}`,
             ...params
           );
+          const ratio = flatChunks.length > 0 ? end / flatChunks.length : 1;
+          setEmbeddingProgress(lockKey, {
+            percent: 86 + ratio * 13, // 86% -> 99%
+            processed: end,
+            total: flatChunks.length,
+            stage: `Saving vectors (${end}/${flatChunks.length})...`,
+          });
         }
       }
     }
 
     // 5. Update Status to COMPLETED
+    setEmbeddingProgress(lockKey, {
+      percent: 100,
+      processed: flatChunks.length,
+      total: flatChunks.length,
+      stage: "AI Ready",
+    });
     await updateDocStatus(prisma, fileId, chapterId, "COMPLETED");
     console.log(`[Embeddings] Successfully completed embedding generation for ${fileId ? `fileId: ${fileId}` : `chapterId: ${chapterId}`}`);
   } catch (error) {
     console.error(`[Embeddings] Processing failed:`, error);
+    clearEmbeddingProgress(lockKey);
     await updateDocStatus(prisma, fileId, chapterId, "FAILED");
   } finally {
-    inFlightEmbeddings.delete(lockKey);
+    unmarkEmbeddingInFlight(lockKey);
   }
 }
 

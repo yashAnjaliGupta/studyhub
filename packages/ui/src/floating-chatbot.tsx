@@ -51,6 +51,13 @@ interface Message {
   isError?: boolean;
 }
 
+interface EmbeddingProgressState {
+  percent: number;
+  processed: number;
+  total: number;
+  stage: string;
+}
+
 export function FloatingChatbot({
   chapterId,
   fileId,
@@ -72,6 +79,12 @@ export function FloatingChatbot({
 }: FloatingChatbotProps) {
   const [isOpen, setIsOpen] = useState(false);
   const [status, setStatus] = useState<string>(initialStatus);
+  const [embeddingProgress, setEmbeddingProgress] = useState<EmbeddingProgressState>({
+    percent: initialStatus === 'COMPLETED' || initialStatus === 'PROCESSED' ? 100 : 5,
+    processed: 0,
+    total: 0,
+    stage: initialStatus === 'PENDING' ? 'Queued for embedding...' : 'Preparing AI embeddings...',
+  });
   const [messages, setMessages] = useState<Message[]>([]);
   const [input, setInput] = useState('');
   const [isLoading, setIsLoading] = useState(false);
@@ -95,27 +108,37 @@ export function FloatingChatbot({
 
     if (isReady || (!validChapterId && !validFileId)) return;
 
-    // Poll status every 3 seconds if PENDING or PROCESSING in document mode
-    const interval = setInterval(async () => {
+    // Poll status every 1.5 seconds if PENDING or PROCESSING in document mode
+    const fetchStatus = async () => {
       try {
         const queryParam = validChapterId ? `chapterId=${validChapterId}` : `fileId=${validFileId}`;
         const res = await fetch(`/api/document-status?${queryParam}`);
         if (res.ok) {
           const data = await res.json();
+          if (data.progress && typeof data.progress.percent === 'number') {
+            setEmbeddingProgress(data.progress);
+          }
           if (data.status) {
             setStatus(data.status);
-            if (data.status === 'COMPLETED' || data.status === 'PROCESSED') {
-              clearInterval(interval);
+            if (data.status === 'COMPLETED' || data.status === 'PROCESSED' || data.status === 'FAILED') {
+              return true;
             }
           }
         } else {
           setStatus('COMPLETED');
-          clearInterval(interval);
+          return true;
         }
       } catch (err) {
         console.error('[FloatingChatbot] Status check failed:', err);
       }
-    }, 3000);
+      return false;
+    };
+
+    void fetchStatus();
+    const interval = setInterval(async () => {
+      const done = await fetchStatus();
+      if (done) clearInterval(interval);
+    }, 1500);
 
     return () => clearInterval(interval);
   }, [status, chapterId, fileId, contextType]);
@@ -500,11 +523,36 @@ export function FloatingChatbot({
             <span className="absolute -top-1 -right-1 size-3 bg-emerald-500 border-2 border-slate-950 rounded-full" />
           )}
         </button>
+      ) : status === 'FAILED' ? (
+        <div className="bg-slate-900/95 backdrop-blur-md border border-red-500/40 text-red-300 text-xs px-3.5 py-2.5 rounded-2xl shadow-lg flex items-center gap-2">
+          <span>AI embedding failed. Refresh page to retry.</span>
+        </div>
       ) : (
-        /* Status Indicator during background document embedding */
-        <div className="bg-slate-900/90 backdrop-blur-md border border-amber-500/40 text-amber-300 text-xs px-3.5 py-2 rounded-full shadow-lg flex items-center gap-2 animate-pulse">
-          <Loader2 className="size-3.5 animate-spin text-amber-400" />
-          <span>Processing AI Embeddings...</span>
+        /* Progress Bar during background document embedding */
+        <div className="w-64 bg-slate-900/95 backdrop-blur-md border border-amber-500/40 text-slate-200 text-xs px-3.5 py-2.5 rounded-2xl shadow-xl flex flex-col gap-1.5">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 text-amber-300 font-medium truncate">
+              <Loader2 className="size-3.5 animate-spin text-amber-400 shrink-0" />
+              <span className="truncate">AI Embeddings</span>
+            </div>
+            <span className="text-[11px] font-bold text-amber-300 tabular-nums shrink-0">
+              {embeddingProgress.percent}%
+            </span>
+          </div>
+          <div className="w-full h-1.5 bg-slate-800 rounded-full overflow-hidden">
+            <div
+              className="h-full bg-gradient-to-r from-amber-400 via-blue-400 to-emerald-400 rounded-full transition-all duration-300 ease-out"
+              style={{ width: `${Math.max(4, Math.min(100, embeddingProgress.percent))}%` }}
+            />
+          </div>
+          <div className="flex items-center justify-between text-[10px] text-slate-400">
+            <span className="truncate">{embeddingProgress.stage}</span>
+            {embeddingProgress.total > 0 && (
+              <span className="tabular-nums shrink-0 ml-1">
+                {embeddingProgress.processed}/{embeddingProgress.total}
+              </span>
+            )}
+          </div>
         </div>
       )}
     </div>

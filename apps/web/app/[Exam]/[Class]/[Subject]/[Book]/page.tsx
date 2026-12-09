@@ -8,6 +8,11 @@ import Link from "next/link";
 import { getPaperUrl, ensureBookChaptersInS3 } from "../../../../../lib/s3";
 import type { BookChapterRecord } from "../../../../../lib/s3";
 import { processDocumentEmbeddings } from "../../../../../lib/embeddings";
+import {
+  getEmbeddingLockKey,
+  isEmbeddingInFlight,
+  setEmbeddingProgress,
+} from "../../../../../lib/embedding-progress";
 
 import type { Metadata } from "next";
 type Props = {
@@ -124,13 +129,25 @@ export default async function ReaderPage({ params }: Props) {
 
     // Only process vector embeddings if user is signed in
     if (isLoggedIn) {
-      const pendingChapters = dbChapters.filter(
-        (ch) => ch.status === "PENDING" || ch.status === "FAILED" || !ch.status
-      );
+      const pendingChapters = dbChapters.filter((ch) => {
+        if (ch.status === "PENDING" || ch.status === "FAILED" || !ch.status) return true;
+        if (ch.status === "PROCESSING") {
+          return !isEmbeddingInFlight(getEmbeddingLockKey(undefined, ch.id));
+        }
+        return false;
+      });
       if (pendingChapters.length > 0) {
         await client.bookChapter.updateMany({
           where: { id: { in: pendingChapters.map((ch) => ch.id) } },
           data: { status: "PROCESSING" },
+        });
+        pendingChapters.forEach((ch, idx) => {
+          setEmbeddingProgress(getEmbeddingLockKey(undefined, ch.id), {
+            percent: 5,
+            processed: 0,
+            total: 0,
+            stage: idx === 0 ? "Starting embedding..." : `Queued (${idx + 1}/${pendingChapters.length})...`,
+          });
         });
         // Process chapters sequentially in a single background task instead of N parallel floods
         void (async () => {
@@ -180,7 +197,13 @@ export default async function ReaderPage({ params }: Props) {
       ];
 
       // Only process vector embeddings if user is signed in
-      if (isLoggedIn && (paper.status === "PENDING" || paper.status === "FAILED" || !paper.status)) {
+      const needsPaperEmbedding =
+        paper.status === "PENDING" ||
+        paper.status === "FAILED" ||
+        !paper.status ||
+        (paper.status === "PROCESSING" && !isEmbeddingInFlight(getEmbeddingLockKey(paper.id, undefined)));
+
+      if (isLoggedIn && needsPaperEmbedding) {
         await client.file.update({
           where: { id: paper.id },
           data: { status: "PROCESSING" },

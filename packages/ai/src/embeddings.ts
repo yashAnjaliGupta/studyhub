@@ -18,7 +18,11 @@ export interface EmbeddingProvider {
   name: string;
   dimension: number;
   generateEmbedding(text: string): Promise<number[]>;
-  generateBatchEmbeddings(texts: string[], batchSize?: number): Promise<number[][]>;
+  generateBatchEmbeddings(
+    texts: string[],
+    batchSize?: number,
+    onProgress?: (completed: number, total: number) => void
+  ): Promise<number[][]>;
 }
 
 // Amazon Titan Text Embeddings V2 Implementation (1024 Dimensions)
@@ -68,8 +72,13 @@ export class TitanV2EmbeddingProvider implements EmbeddingProvider {
     throw lastErr;
   }
 
-  async generateBatchEmbeddings(texts: string[], batchSize = 15): Promise<number[][]> {
+  async generateBatchEmbeddings(
+    texts: string[],
+    batchSize = 15,
+    onProgress?: (completed: number, total: number) => void
+  ): Promise<number[][]> {
     const results: number[][] = new Array(texts.length);
+    let completed = 0;
 
     for (let i = 0; i < texts.length; i += batchSize) {
       const batchTexts = texts.slice(i, i + batchSize);
@@ -82,11 +91,16 @@ export class TitanV2EmbeddingProvider implements EmbeddingProvider {
         const targetIndex = batchIndices[idx]!;
         if (res.status === "fulfilled") {
           results[targetIndex] = res.value;
+          completed++;
         } else {
           console.error(`[EmbeddingError] Failed chunk embedding index ${targetIndex}:`, res.reason);
           throw res.reason;
         }
       });
+
+      if (onProgress) {
+        onProgress(completed, texts.length);
+      }
     }
 
     return results;
