@@ -410,12 +410,20 @@ export default function ExamDetailedAnalysisPage() {
         title="Detailed Topic & Telemetry Analysis"
         description="Fine-grained breakdown of your accuracy, time management, and topic readiness."
         action={
-          <Link
-            href={`/exam/${id}/results`}
-            className="rounded-lg border border-[#d9e1ec] bg-white px-4 py-2 text-sm font-semibold text-[#0875f9] hover:bg-blue-50 transition"
-          >
-            Back to Results
-          </Link>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <Link
+              href={`/exam/${id}/results`}
+              className="rounded-lg border border-[#d9e1ec] bg-white px-4 py-2 text-sm font-semibold text-[#0875f9] hover:bg-blue-50 transition"
+            >
+              Back to Results
+            </Link>
+            <Link
+              href={`/exam/${id}/ai-guidance`}
+              className="rounded-lg bg-[#0875f9] px-4 py-2 text-sm font-bold text-white shadow-xs hover:bg-blue-700 transition"
+            >
+              Next: Study Plan →
+            </Link>
+          </div>
         }
       />
 

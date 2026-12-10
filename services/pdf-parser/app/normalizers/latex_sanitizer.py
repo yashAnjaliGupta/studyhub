@@ -92,7 +92,12 @@ class LatexSanitizer:
         # Strip unrenderable private-use area characters
         cleaned = re.sub(r'[\ue000-\uf8ff]', '', cleaned)
 
-        # Step 6: Fix unescaped backslashes in math commands (exclude common English words like 'left', 'right', 'to', 'text')
+        # Step 6: Fix forward-slash or unescaped backslashes in math commands (exclude common English words like 'left', 'right', 'to', 'text')
+        cleaned = re.sub(
+            r'(?<![a-zA-Z0-9:\\])\/(rightarrow|leftarrow|leftrightarrow|Rightarrow|Leftarrow|Leftrightarrow|longrightarrow|rightleftharpoons)(?![a-zA-Z])',
+            r'\\\1',
+            cleaned,
+        )
         math_commands = [
             "frac", "sqrt", "int", "sum", "prod", "lim", "infty",
             "alpha", "beta", "gamma", "delta", "epsilon", "theta", "lambda",
@@ -154,6 +159,12 @@ class LatexSanitizer:
                 r'(?<!\$)\b((?:\\vec\{[A-Za-z0-9]+\}|[A-Za-z][_\^]\{[^{}]+\}|[A-Za-z][_\^][0-9a-zA-Z]|\\(?:alpha|beta|gamma|delta|epsilon|theta|lambda|mu|pi|rho|sigma|tau|phi|psi|omega|Delta|Omega))\b(?:[_\^]\{[^{}]+\}|[_\^][0-9a-zA-Z])?)(?!\$)'
             )
             part = var_pattern.sub(r'$\1$', part)
+
+            # 4. Unwrapped LaTeX arrows outside math mode
+            arrow_pattern = re.compile(
+                r'(?<!\$)(\\(?:rightarrow|leftarrow|leftrightarrow|Rightarrow|Leftarrow|Leftrightarrow|longrightarrow|rightleftharpoons)(?![a-zA-Z]))(?!\$)'
+            )
+            part = arrow_pattern.sub(r'$\1$', part)
 
             # Clean up redundant adjacent dollar signs
             part = re.sub(r'\$\s*([=><\+\-\*\/])\s*\$', r' \1 ', part)

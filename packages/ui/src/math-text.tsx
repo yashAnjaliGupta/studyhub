@@ -66,6 +66,12 @@ function splitTableCells(rowText: string): string[] {
 function preprocessMathText(text: string): string {
   if (!text) return '';
 
+  // Fix forward-slash arrow typos (e.g. /rightarrow -> \rightarrow)
+  text = text.replace(
+    /(^|[^a-zA-Z0-9:\\])\/(rightarrow|leftarrow|leftrightarrow|Rightarrow|Leftarrow|Leftrightarrow|longrightarrow|rightleftharpoons)(?![a-zA-Z])/g,
+    '$1\\$2'
+  );
+
   const mathRegex = /(\$\$[\s\S]*?\$\$|\$(?:\\\$|[^$\n])+?\$|\\\[[\s\S]*?\\\]|\\\([\s\S]*?\\\))/g;
 
   // 1. Modulo normalization: convert unwrapped |expr| or |expr|^2 outside math to $|expr|^2$
@@ -85,13 +91,13 @@ function preprocessMathText(text: string): string {
   }
   text = parts.join('');
 
-  // 2. Unwrapped LaTeX tokens outside math: \vec{...}, \hat{...}, \bar{...}, \frac{...}{...}
+  // 2. Unwrapped LaTeX tokens outside math: \vec{...}, \hat{...}, \bar{...}, \frac{...}{...}, arrows, Greek letters
   parts = text.split(mathRegex);
   for (let i = 0; i < parts.length; i += 2) {
     let nonMath = parts[i];
     if (!nonMath) continue;
     nonMath = nonMath.replace(
-      /(\\vec\{[a-zA-Z0-9]+\}|\\hat\{[a-zA-Z0-9]+\}|\\bar\{[a-zA-Z0-9]+\}|\\frac\{[^{}]+\}\{[^{}]+\})/g,
+      /(\\vec\{[a-zA-Z0-9]+\}|\\hat\{[a-zA-Z0-9]+\}|\\bar\{[a-zA-Z0-9]+\}|\\frac\{[^{}]+\}\{[^{}]+\}|\\(?:rightarrow|leftarrow|leftrightarrow|Rightarrow|Leftarrow|Leftrightarrow|longrightarrow|rightleftharpoons|to|alpha|beta|gamma|delta|epsilon|theta|lambda|mu|pi|rho|sigma|tau|phi|psi|omega|Delta|Omega)(?![a-zA-Z]))/g,
       '$$$1$$'
     );
     parts[i] = nonMath;

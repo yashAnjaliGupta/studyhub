@@ -161,6 +161,11 @@ export function TestHubFooter() {
                 </a>
               </li>
               <li>
+                <Link href="/feedback" className="hover:text-white transition-colors">
+                  Portal Feedback
+                </Link>
+              </li>
+              <li>
                 <a
                   href="mailto:support@yashguptaiiit.in"
                   className="hover:text-white transition-colors text-slate-400"

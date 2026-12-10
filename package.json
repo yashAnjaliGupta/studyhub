@@ -18,6 +18,7 @@
     "start:testhub": "cd ./apps/testhub && npm run start",
     "ingest:pyq": "npx tsx scripts/pyq-pipeline/index.ts",
     "solutions:backfill": "npx tsx scripts/backfill-solutions.ts",
+    "reconcile:papers": "npx tsx scripts/reconcile-papers.ts",
     "parser:dev": "python -m uvicorn app.main:app --app-dir services/pdf-parser --port 8001 --reload"
   },
   "devDependencies": {

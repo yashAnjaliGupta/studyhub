@@ -10,6 +10,7 @@ const mainLinks = [
   { href: '/', label: 'Overview', mobileLabel: 'Home' },
   { href: '/papers', label: 'Question papers', mobileLabel: 'Papers' },
   { href: '/questions', label: 'Questions bank', mobileLabel: 'Questions' },
+  { href: '/feedback', label: 'Feedback', mobileLabel: 'Feedback' },
 ];
 
 const examLinks = [
@@ -222,26 +223,30 @@ export function TestHubLayout({ children }: { children: ReactNode }) {
                 PRACTICE SESSION
               </p>
               <nav aria-label="Exam stages" className="flex min-w-max items-center gap-1 py-1.5">
-                {examLinks.map((link) => {
-                  const href = `${examPrefix}${link.suffix}`;
-                  const active = link.suffix
-                    ? pathname.endsWith(link.suffix)
-                    : pathname === examPrefix;
-                  return (
-                    <Link
-                      key={link.label}
-                      href={href}
-                      aria-current={active ? 'page' : undefined}
-                      className={`rounded-md px-2.5 py-1.5 text-[11px] font-semibold transition sm:text-xs ${
-                        active
-                          ? 'bg-white text-[#c66a00]'
-                          : 'text-white/90 hover:bg-white/15 hover:text-white'
-                      }`}
-                    >
-                      {link.label}
-                    </Link>
+                {(() => {
+                  const activeIndex = examLinks.findIndex((link) =>
+                    link.suffix ? pathname.endsWith(link.suffix) : pathname === examPrefix
                   );
-                })}
+                  return examLinks.map((link, idx) => {
+                    const active = idx === activeIndex;
+                    const completed = activeIndex !== -1 && idx < activeIndex;
+                    return (
+                      <span
+                        key={link.label}
+                        aria-current={active ? 'step' : undefined}
+                        className={`cursor-default select-none rounded-md px-2.5 py-1.5 text-[11px] font-semibold sm:text-xs ${
+                          active
+                            ? 'bg-white text-[#c66a00] shadow-xs'
+                            : completed
+                            ? 'text-white/95'
+                            : 'text-white/60'
+                        }`}
+                      >
+                        {link.label}
+                      </span>
+                    );
+                  });
+                })()}
               </nav>
             </div>
           </div>

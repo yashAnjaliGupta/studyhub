@@ -208,6 +208,21 @@ class ParseResponse(BaseModel):
     generatedPdfPath: Optional[str] = None
     debugJsonPath: Optional[str] = None
 
+class ExtractPageDiagramsRequest(BaseModel):
+    pdfPath: Optional[str] = None
+    pdfUrl: Optional[str] = None
+    paperId: str
+    pageNumber: Optional[int] = None        # 1-indexed page number if known
+    questionNumber: Optional[int] = None    # Question sequenceNum to match spatially
+    questionText: Optional[str] = None      # Fallback snippet to locate page if pageNumber is missing
+
+class ExtractPageDiagramsResponse(BaseModel):
+    success: bool
+    assets: List[Asset] = Field(default_factory=list)
+    matchedPageNumber: Optional[int] = None
+    pageText: Optional[str] = None
+    errors: List[str] = Field(default_factory=list)
+
 # Backward-compatible type aliases
 PaperSchema = ExamPaper
 QuestionSchema = Question

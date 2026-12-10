@@ -62,7 +62,9 @@ else:
 from .schemas import (
     ParseRequest,
     ParseResponse,
-    ExamPaper
+    ExamPaper,
+    ExtractPageDiagramsRequest,
+    ExtractPageDiagramsResponse,
 )
 from .extractors.layout_detector import LayoutDetector
 from .extractors.text_extractor import TextExtractor
@@ -329,6 +331,109 @@ async def upload_and_parse_endpoint(
         year=final_year,
         output_diagrams_dir=testhub_diagrams
     )
+
+
+@app.post("/api/v1/extract-page-diagrams", response_model=ExtractPageDiagramsResponse)
+async def extract_page_diagrams_endpoint(req: ExtractPageDiagramsRequest):
+    if not req.pdfPath and not req.pdfUrl:
+        raise HTTPException(status_code=400, detail="Must provide either pdfPath or pdfUrl")
+
+    local_path = req.pdfPath
+    temp_dir = None
+    if req.pdfUrl and not local_path:
+        import httpx
+        temp_dir = tempfile.mkdtemp()
+        local_path = os.path.join(temp_dir, "input.pdf")
+        async with httpx.AsyncClient(follow_redirects=True, timeout=60.0) as client:
+            res = await client.get(req.pdfUrl)
+            if res.status_code != 200:
+                shutil.rmtree(temp_dir, ignore_errors=True)
+                return ExtractPageDiagramsResponse(
+                    success=False,
+                    errors=[f"Failed to download PDF from {req.pdfUrl} (HTTP {res.status_code})"],
+                )
+            with open(local_path, "wb") as f:
+                f.write(res.content)
+
+    if not local_path or not os.path.exists(local_path):
+        if temp_dir and os.path.exists(temp_dir):
+            shutil.rmtree(temp_dir, ignore_errors=True)
+        return ExtractPageDiagramsResponse(
+            success=False,
+            errors=[f"PDF file not found at: {local_path}"],
+        )
+
+    repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../"))
+    testhub_diagrams = os.path.join(repo_root, "apps", "testhub", "public", "diagrams")
+    if not os.path.exists(testhub_diagrams):
+        testhub_diagrams = None
+
+    try:
+        doc = pymupdf.open(local_path)
+        total_pages = len(doc)
+        if total_pages == 0:
+            return ExtractPageDiagramsResponse(success=False, errors=["Empty PDF document"])
+
+        candidate_indices = []
+        if req.pageNumber and 1 <= req.pageNumber <= total_pages:
+            candidate_indices.append(req.pageNumber - 1)
+        else:
+            # Locate page by questionNumber or text snippet
+            snippet = ""
+            if req.questionText:
+                words = [w for w in re.split(r"\s+", req.questionText.strip()) if len(w) >= 4]
+                snippet = " ".join(words[:5]).lower()
+
+            q_pattern = (
+                re.compile(rf"(?:^|\n)\s*(?:Q\.?\s*)?{req.questionNumber}[\.\)\:]\s", re.MULTILINE)
+                if req.questionNumber is not None
+                else None
+            )
+            for idx in range(total_pages):
+                page_txt = doc[idx].get_text("text") or ""
+                if snippet and snippet in " ".join(page_txt.split()).lower():
+                    candidate_indices.append(idx)
+                elif q_pattern and q_pattern.search(page_txt):
+                    candidate_indices.append(idx)
+
+            if not candidate_indices:
+                candidate_indices = list(range(min(total_pages, 15)))
+
+        extractor = DiagramExtractor(doc, req.paperId, output_base_dir=testhub_diagrams)
+        all_diagrams = []
+        matched_page = candidate_indices[0] + 1 if candidate_indices else None
+        page_text = doc[candidate_indices[0]].get_text("text") if candidate_indices else None
+
+        for p_idx in candidate_indices:
+            diags = extractor.extract_page_diagrams(p_idx)
+            if req.questionNumber is not None:
+                matched_diags = [d for d in diags if d.assigned_question == req.questionNumber]
+                if matched_diags:
+                    all_diagrams.extend(matched_diags)
+                    matched_page = p_idx + 1
+                    page_text = doc[p_idx].get_text("text")
+                    break
+            else:
+                all_diagrams.extend(diags)
+
+        # If spatial anchor didn't match questionNumber on candidate page, return all diagrams from that page
+        if not all_diagrams and candidate_indices:
+            p_idx = candidate_indices[0]
+            all_diagrams = extractor.extract_page_diagrams(p_idx)
+
+        assets = extractor.register_all_diagrams(all_diagrams) if all_diagrams else []
+        return ExtractPageDiagramsResponse(
+            success=True,
+            assets=assets,
+            matchedPageNumber=matched_page,
+            pageText=page_text,
+        )
+    except Exception as e:
+        logger.error(f"[PDF PARSER] Targeted diagram extraction failed: {e}", exc_info=True)
+        return ExtractPageDiagramsResponse(success=False, errors=[str(e)])
+    finally:
+        if temp_dir and os.path.exists(temp_dir):
+            shutil.rmtree(temp_dir, ignore_errors=True)
 
 if __name__ == "__main__":
     import uvicorn

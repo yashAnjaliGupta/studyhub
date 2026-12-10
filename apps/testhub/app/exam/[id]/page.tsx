@@ -3,6 +3,7 @@
 import React, { useEffect, useMemo, useState, useRef, useCallback } from 'react';
 import { useParams, useRouter, useSearchParams } from 'next/navigation';
 import { useSession } from 'next-auth/react';
+import { useExamTelemetry } from '@repo/telemetry';
 import { MathText } from '@repo/ui/math-text';
 import { DiagramCanvas } from '../../../components/diagram-canvas';
 import { QuestionInputRenderer } from '../../../components/question-inputs';
@@ -85,6 +86,24 @@ export default function ExamPage() {
   const activeQuestionStartRef = useRef<number>(Date.now());
   const hoverStartRef = useRef<{ optLabel: string; start: number } | null>(null);
   const subjectTimeSpentRef = useRef<Record<string, number>>({});
+  const hasTrackedAttemptStartRef = useRef<boolean>(false);
+
+  const {
+    trackAttemptStarted,
+    trackQuestionViewed,
+    trackAnswerSelected,
+    trackAnswerChanged,
+    trackAnswerCleared,
+    trackQuestionNavigated,
+    trackMarkedForReview,
+    trackFocusChanged,
+    trackNetworkInterrupted,
+    trackAttemptSubmitted,
+  } = useExamTelemetry({
+    paperId: id,
+    attemptId,
+    userId,
+  });
 
   // Restore existing session on mount if user was already taking this exam
   useEffect(() => {
@@ -277,6 +296,17 @@ export default function ExamPage() {
 
   const currentQuestion = questions[currentIndex] || questions[0];
 
+  // Track attempt start and question views via Kafka telemetry
+  useEffect(() => {
+    if (isTestStarted && paper && !hasTrackedAttemptStartRef.current) {
+      hasTrackedAttemptStartRef.current = true;
+      trackAttemptStarted({
+        paperTitle: paper.title,
+        totalQuestions: questions.length,
+      });
+    }
+  }, [isTestStarted, paper, questions.length, trackAttemptStarted]);
+
   // Mark visited state when navigating questions
   useEffect(() => {
     if (currentQuestion?.id) {
@@ -286,8 +316,15 @@ export default function ExamPage() {
         next.add(currentQuestion.id);
         return next;
       });
+      if (isTestStarted) {
+        trackQuestionViewed(currentQuestion.id, {
+          subject: currentQuestion.subject,
+          topic: currentQuestion.topic,
+          sequenceNum: currentQuestion.sequenceNum ?? currentIndex + 1,
+        });
+      }
     }
-  }, [currentIndex, currentQuestion?.id]);
+  }, [currentIndex, currentQuestion?.id, currentQuestion?.subject, currentQuestion?.topic, currentQuestion?.sequenceNum, isTestStarted, trackQuestionViewed]);
 
   // Continuously persist exam session state to browser storage (answers, visited, review, telemetry)
   useEffect(() => {
@@ -392,8 +429,10 @@ export default function ExamPage() {
   // Tab switch & visibility change listener
   useEffect(() => {
     function handleVisibilityChange() {
-      if (document.hidden || document.visibilityState === 'hidden') {
-        if (isTestStarted && !autoSubmitted && !isSubmittingRef.current) {
+      const isHidden = Boolean(document.hidden || document.visibilityState === 'hidden');
+      if (isTestStarted && !autoSubmitted && !isSubmittingRef.current) {
+        trackFocusChanged(isHidden, { reason: 'visibilitychange' });
+        if (isHidden) {
           triggerViolation('tab_switch');
         }
       }
@@ -412,7 +451,20 @@ export default function ExamPage() {
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       window.removeEventListener('blur', handleWindowBlur);
     };
-  }, [isTestStarted, autoSubmitted, triggerViolation]);
+  }, [isTestStarted, autoSubmitted, triggerViolation, trackFocusChanged]);
+
+  // Track network connectivity changes during active exam
+  useEffect(() => {
+    if (!isTestStarted) return;
+    const handleOffline = () => trackNetworkInterrupted('disconnected');
+    const handleOnline = () => trackNetworkInterrupted('reconnected');
+    window.addEventListener('offline', handleOffline);
+    window.addEventListener('online', handleOnline);
+    return () => {
+      window.removeEventListener('offline', handleOffline);
+      window.removeEventListener('online', handleOnline);
+    };
+  }, [isTestStarted, trackNetworkInterrupted]);
 
   // Prevent keyboard shortcuts (F11, Escape, Alt+Tab, etc.) & Context Menu
   useEffect(() => {
@@ -575,11 +627,31 @@ export default function ExamPage() {
     const previous = answers[qId];
     const totalElapsedSec = Math.max(0, (paper?.durationMin || 180) * 60 - seconds);
 
-    if (previous !== undefined && JSON.stringify(previous) !== JSON.stringify(val)) {
+    const resolveOptionId = (v: any) =>
+      typeof v === 'number'
+        ? currentQuestion.options?.[v]?.id ?? String(v)
+        : Array.isArray(v)
+        ? JSON.stringify(v)
+        : String(v);
+
+    const newOptionId = resolveOptionId(val);
+    if (previous === undefined || previous === null || previous === '') {
+      trackAnswerSelected(qId, newOptionId, {
+        subject: currentQuestion.subject,
+        topic: currentQuestion.topic,
+        timeSpentSeconds: totalElapsedSec,
+      });
+    } else if (JSON.stringify(previous) !== JSON.stringify(val)) {
+      const prevOptionId = resolveOptionId(previous);
       telemetryRef.current[qId].switches.push({
         from: typeof previous === 'number' ? String.fromCharCode(65 + previous) : String(previous),
         to: typeof val === 'number' ? String.fromCharCode(65 + val) : String(val),
         at: totalElapsedSec,
+      });
+      trackAnswerChanged(qId, prevOptionId, newOptionId, {
+        subject: currentQuestion.subject,
+        topic: currentQuestion.topic,
+        timeSpentSeconds: totalElapsedSec,
       });
     }
 
@@ -593,6 +665,10 @@ export default function ExamPage() {
   const clearCurrentResponse = () => {
     if (!currentQuestion) return;
     const qId = currentQuestion.id;
+    trackAnswerCleared(qId, {
+      subject: currentQuestion.subject,
+      topic: currentQuestion.topic,
+    });
     setAnswers((prev) => {
       const next = { ...prev };
       delete next[qId];
@@ -624,6 +700,10 @@ export default function ExamPage() {
 
   const handleMarkForReviewAndNext = () => {
     if (!currentQuestion) return;
+    trackMarkedForReview(currentQuestion.id, {
+      subject: currentQuestion.subject,
+      topic: currentQuestion.topic,
+    });
     setReview((prev) => {
       const next = new Set(prev);
       next.add(currentQuestion.id);
@@ -642,6 +722,14 @@ export default function ExamPage() {
     flushCurrentQuestionDwell();
 
     const targetQId = questions[targetIndex].id;
+    if (currentQuestion) {
+      trackQuestionNavigated(currentQuestion.id, targetQId, {
+        subject: questions[targetIndex].subject,
+        topic: questions[targetIndex].topic,
+        fromIndex: currentIndex,
+        toIndex: targetIndex,
+      });
+    }
     if (!telemetryRef.current[targetQId]) {
       telemetryRef.current[targetQId] = { dwellSeconds: 0, revisitCount: 1, switches: [], hoverDurations: {} };
     } else {
@@ -662,25 +750,6 @@ export default function ExamPage() {
         top: questionContentRef.current.scrollHeight,
         behavior: 'smooth',
       });
-    }
-  };
-
-  const loadPseudoAttempt = async () => {
-    try {
-      const res = await fetch(`/api/exam/pseudo-attempt/${encodeURIComponent(id)}`);
-      const data = await res.json();
-      if (data && data.answers && Object.keys(data.answers).length > 0) {
-        setAnswers(data.answers);
-        if (data.review) setReview(new Set(data.review));
-        if (data.visited) setVisited(new Set(data.visited));
-        if (data.telemetry) telemetryRef.current = data.telemetry;
-        if (data.subjectTimeSpent) subjectTimeSpentRef.current = data.subjectTimeSpent;
-        alert('⚡ 48 Pseudo Answers & Telemetry loaded! Click "Submit" to proceed through the official submission and analysis flow.');
-      } else {
-        alert('Could not retrieve pseudo attempt from server.');
-      }
-    } catch (e: any) {
-      alert('Failed to load pseudo attempt: ' + (e?.message || e));
     }
   };
 
@@ -716,6 +785,15 @@ export default function ExamPage() {
 
     // Persist full telemetry locally
     saveExamSession(id, sessionPayload);
+
+    // Publish attempt_submitted event to Kafka telemetry pipeline
+    trackAttemptSubmitted(attemptId, {
+      paperId: id,
+      answersCount: Object.keys(answers).length,
+      totalQuestions: questions.length,
+      timeSpentSeconds: timeSpent,
+      reason: reason || 'user_submitted',
+    });
 
     // Send single consolidated submission payload to /api/exam/submit
     try {
@@ -857,15 +935,6 @@ export default function ExamPage() {
               <ZoomIn className="size-3.5" />
             </span>
             <span>Screen Magnifier ({zoomScale}%)</span>
-          </button>
-
-          {/* Load Pseudo Attempt for Flow Testing */}
-          <button
-            onClick={loadPseudoAttempt}
-            className="flex items-center gap-1.5 rounded bg-amber-400 hover:bg-amber-300 text-slate-900 font-extrabold px-3 py-1 text-xs shadow-sm transition"
-            title="Load 48 Pseudo Answers & Telemetry to test Submit Flow"
-          >
-            <span>⚡ Load Pseudo Attempt</span>
           </button>
         </div>
       </header>

@@ -7,7 +7,8 @@
   },
   "exports": {
     ".": "./src/index.ts",
-    "./otp": "./src/otp.ts"
+    "./otp": "./src/otp.ts",
+    "./feedback": "./src/feedback.ts"
   },
   "dependencies": {
     "@repo/db": "*",
