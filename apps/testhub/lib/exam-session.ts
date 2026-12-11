@@ -7,6 +7,7 @@ export interface ExamSessionData {
   paperTitle: string;
   startedAt: number;
   submittedAt: number;
+  isSubmitted?: boolean;
   durationSeconds: number;
   timeSpentSeconds: number;
   answers: Record<string, any>;

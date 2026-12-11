@@ -3,7 +3,7 @@
 import { useParams, useRouter, useSearchParams } from 'next/navigation';
 import { useMemo } from 'react';
 import { PageContainer, PageHeading, MetricCard, Panel } from '../../../../components/ui';
-import { getExamSession } from '../../../../lib/exam-session';
+import { getExamSession, saveExamSession } from '../../../../lib/exam-session';
 
 export default function ExamSubmitConfirmationPage() {
   const { id } = useParams<{ id: string }>();
@@ -25,6 +25,14 @@ export default function ExamSubmitConfirmationPage() {
   const notAnsweredCount = Math.max(0, visitedCount - answeredCount);
 
   const submit = () => {
+    if (sessionData) {
+      saveExamSession(id, {
+        ...sessionData,
+        isSubmitted: true,
+        submittedAt: sessionData.submittedAt || Date.now(),
+      });
+    }
+
     try {
       fetch('/api/exam/submit', {
         method: 'POST',

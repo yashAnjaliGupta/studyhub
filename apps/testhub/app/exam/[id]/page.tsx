@@ -10,7 +10,7 @@ import { QuestionInputRenderer } from '../../../components/question-inputs';
 import { TestHubLoader } from '../../../components/testhub-loader';
 import type { ProcessedPaper, ProcessedQuestion, QuestionType } from '../../../lib/paper-service';
 import { getCachedPaper, fetchFullPaper, setCachedPaper, clearCachedPaper } from '../../../lib/paper-cache';
-import { saveExamSession, getExamSession } from '../../../lib/exam-session';
+import { saveExamSession, getExamSession, clearExamSession } from '../../../lib/exam-session';
 import {
   Bookmark,
   Info,
@@ -53,7 +53,9 @@ export default function ExamPage() {
   const [attemptId, setAttemptId] = useState<string>(() => {
     if (typeof window !== 'undefined') {
       const existing = getExamSession(id);
-      if (existing?.attemptId) return existing.attemptId;
+      if (existing?.attemptId && !existing.isSubmitted && !(existing.submittedAt > 0)) {
+        return existing.attemptId;
+      }
       const gen = typeof crypto !== 'undefined' && crypto.randomUUID
         ? crypto.randomUUID()
         : `att_${Math.random().toString(36).substring(2, 11)}`;
@@ -129,24 +131,28 @@ export default function ExamPage() {
 
     const existing = getExamSession(id);
     if (existing) {
-      if (existing.telemetry) {
-        telemetryRef.current = existing.telemetry;
-      }
-      if (existing.subjectTimeSpent) {
-        subjectTimeSpentRef.current = existing.subjectTimeSpent;
-      }
-      if (existing.answers && Object.keys(existing.answers).length > 0) {
-        setAnswers(existing.answers);
-      }
-      if (existing.review && existing.review.length > 0) {
-        setReview(new Set(existing.review));
-      }
-      if (existing.visited && existing.visited.length > 0) {
-        setVisited(new Set(existing.visited));
-      }
-      if (existing.durationSeconds && existing.timeSpentSeconds) {
-        const remaining = Math.max(0, existing.durationSeconds - existing.timeSpentSeconds);
-        setSeconds(remaining);
+      if (existing.isSubmitted || existing.submittedAt > 0) {
+        clearExamSession(id);
+      } else {
+        if (existing.telemetry) {
+          telemetryRef.current = existing.telemetry;
+        }
+        if (existing.subjectTimeSpent) {
+          subjectTimeSpentRef.current = existing.subjectTimeSpent;
+        }
+        if (existing.answers && Object.keys(existing.answers).length > 0) {
+          setAnswers(existing.answers);
+        }
+        if (existing.review && existing.review.length > 0) {
+          setReview(new Set(existing.review));
+        }
+        if (existing.visited && existing.visited.length > 0) {
+          setVisited(new Set(existing.visited));
+        }
+        if (existing.durationSeconds && existing.timeSpentSeconds) {
+          const remaining = Math.max(0, existing.durationSeconds - existing.timeSpentSeconds);
+          setSeconds(remaining);
+        }
       }
     }
   }, [id, searchParams]);
@@ -328,7 +334,7 @@ export default function ExamPage() {
 
   // Continuously persist exam session state to browser storage (answers, visited, review, telemetry)
   useEffect(() => {
-    if (!id || !paper) return;
+    if (!id || !paper || isSubmittingRef.current) return;
     const totalSecs = (paper?.durationMin || 180) * 60;
     const timeSpent = Math.max(0, totalSecs - seconds);
     saveExamSession(id, {
@@ -771,6 +777,7 @@ export default function ExamPage() {
       paperTitle: paper?.title || 'Practice Paper',
       startedAt: Date.now() - timeSpent * 1000,
       submittedAt: Date.now(),
+      isSubmitted: true,
       durationSeconds: totalSecs,
       timeSpentSeconds: timeSpent,
       answers,

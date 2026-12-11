@@ -97,9 +97,13 @@ export async function GET(req: Request) {
           ? match.year
           : extractYearFromPath(f.s3Key, f.fileName);
 
+      const studyhubBaseUrl = (
+        process.env.NEXT_PUBLIC_STUDYHUB_URL || 'https://studyhub.yashguptaiiit.in'
+      ).replace(/\/+$/, '');
+      const rawExam = f.exam || examName;
       const className = f.className || 'Class X';
       const rawSubject = f.subject || cleanSubject;
-      const pdfViewerUrl = `http://localhost:3000/${encodeURIComponent(examName)}/${encodeURIComponent(className)}/${encodeURIComponent(rawSubject)}/${encodeURIComponent(f.fileName)}`;
+      const pdfViewerUrl = `${studyhubBaseUrl}/${encodeURIComponent(rawExam)}/${encodeURIComponent(className)}/${encodeURIComponent(rawSubject)}/${encodeURIComponent(f.fileName)}`;
 
       return {
         id: f.id,

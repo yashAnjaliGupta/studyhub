@@ -40,6 +40,19 @@ export async function extractPdfPagesText(pdfBuffer: Buffer): Promise<PageText[]
     }
   }
 
+  // Preload pdfjs-dist worker onto globalThis so serverless bundles (e.g. Vercel /var/task)
+  // don't fail trying to dynamically import pdf.worker.mjs at runtime.
+  if (!(globalThis as any).pdfjsWorker?.WorkerMessageHandler) {
+    try {
+      const workerMod = await import("pdfjs-dist/legacy/build/pdf.worker.mjs");
+      if (!(globalThis as any).pdfjsWorker && workerMod) {
+        (globalThis as any).pdfjsWorker = workerMod;
+      }
+    } catch (e) {
+      console.warn("[Embeddings] Could not preload pdf.worker.mjs:", e);
+    }
+  }
+
   const { PDFParse } = await import("pdf-parse");
   const parser = new PDFParse({ data: pdfBuffer });
   const pdfResult = await parser.getText();
