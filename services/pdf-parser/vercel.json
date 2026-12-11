@@ -1,1 +1,4 @@
-{}
+{
+  "installCommand": "uv pip install --python .vercel/python/.venv/bin/python --no-cache -r requirements.txt",
+  "buildCommand": null
+}
