@@ -13,6 +13,19 @@ import {
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+/** 503 the client treats as retryable; the answers stay on the device until a save succeeds. */
+function saveFailed(attemptId?: string) {
+  return NextResponse.json(
+    {
+      success: false,
+      retryable: true,
+      attemptId,
+      error: 'We could not save your submission. Your answers are still on this device. Please try submitting again.',
+    },
+    { status: 503 }
+  );
+}
+
 export async function POST(req: Request) {
   try {
     // Identity comes only from the server session, never from the request body
@@ -63,7 +76,9 @@ export async function POST(req: Request) {
         },
       });
     } catch (dbErr: any) {
-      console.warn('[SubmitRoute] Database paper lookup warning:', dbErr?.message || dbErr);
+      // A failed lookup is a database outage, not "paper not found": never grade against a mock paper
+      console.error('[SubmitRoute] Paper lookup failed:', dbErr?.message || dbErr);
+      return saveFailed(typeof attemptId === 'string' ? attemptId : undefined);
     }
 
     let questions: Question[] = [];
@@ -150,75 +165,46 @@ export async function POST(req: Request) {
       questions,
     });
 
-    // 3. Synchronously persist into Redis AND PostgreSQL (ExamAttempt + AIGuidanceReport)
-    try {
-      const studentCacheKey = `student:${userId}:latest_exam_analysis`;
-      const attemptCacheKey = `exam:${effectiveAttemptId}:analysis`;
-      const paperCacheKey = paperAttemptCacheKey(String(paperId), userId);
+    // 3. PostgreSQL is the record of the attempt. It must be saved before success is reported;
+    //    otherwise the client keeps the answers on the device and offers a retry.
+    //    Practice/mock papers that are not in the database have nothing to attach to and are not stored.
+    const attemptConfig = {
+      score: humanReadableReport.scores.totalAwarded,
+      maxScore: humanReadableReport.scores.maxPossible,
+      accuracyRate: humanReadableReport.scores.accuracyRate,
+      answers,
+      review,
+      visited,
+      telemetry,
+      subjectTimeSpent,
+      humanReadableReport: humanReadableReport as any,
+    } as any;
 
-      // A) Hot Cache in Redis (TTL: 7 days). userId marks the owner for later reads.
-      const sessionToCache = {
-        userId,
-        attemptId: effectiveAttemptId,
-        paperId: dbPaper?.id || paperId,
-        paperTitle: activePaperTitle,
-        answers,
-        review,
-        visited,
-        telemetry,
-        subjectTimeSpent,
-        humanReadableReport,
-      };
-      const sessionJson = JSON.stringify(sessionToCache);
-      await redis.set(studentCacheKey, sessionJson, 'EX', 86400 * 7);
-      await redis.set(attemptCacheKey, sessionJson, 'EX', 86400 * 7);
-      await redis.set(paperCacheKey, sessionJson, 'EX', 86400 * 7);
-      console.log(`[SubmitRoute] Stored session and humanReadableReport in Redis: ${attemptCacheKey}`);
-
-      // B) Persistent Storage in PostgreSQL (ExamAttempt + AIGuidanceReport)
-      if (dbPaper) {
-        try {
-          await prisma.examAttempt.upsert({
+    let persisted = false;
+    if (dbPaper) {
+      const now = new Date();
+      try {
+        await prisma.$transaction([
+          prisma.examAttempt.upsert({
             where: { id: effectiveAttemptId },
             create: {
               id: effectiveAttemptId,
               studentId: userId,
               paperId: dbPaper.id,
               status: 'SUBMITTED',
-              startedAt: new Date(Date.now() - (timeSpentSeconds || 3600) * 1000),
-              submittedAt: new Date(),
-              evaluatedAt: new Date(),
-              config: {
-                score: humanReadableReport.scores.totalAwarded,
-                maxScore: humanReadableReport.scores.maxPossible,
-                accuracyRate: humanReadableReport.scores.accuracyRate,
-                answers,
-                review,
-                visited,
-                telemetry,
-                subjectTimeSpent,
-                humanReadableReport: humanReadableReport as any,
-              } as any,
+              startedAt: new Date(now.getTime() - (timeSpentSeconds || 3600) * 1000),
+              submittedAt: now,
+              evaluatedAt: now,
+              config: attemptConfig,
             },
             update: {
               status: 'SUBMITTED',
-              submittedAt: new Date(),
-              evaluatedAt: new Date(),
-              config: {
-                score: humanReadableReport.scores.totalAwarded,
-                maxScore: humanReadableReport.scores.maxPossible,
-                accuracyRate: humanReadableReport.scores.accuracyRate,
-                answers,
-                review,
-                visited,
-                telemetry,
-                subjectTimeSpent,
-                humanReadableReport: humanReadableReport as any,
-              } as any,
+              submittedAt: now,
+              evaluatedAt: now,
+              config: attemptConfig,
             },
-          });
-
-          await prisma.aIGuidanceReport.upsert({
+          }),
+          prisma.aIGuidanceReport.upsert({
             where: {
               attemptId_reportVersion: {
                 attemptId: effectiveAttemptId,
@@ -236,14 +222,37 @@ export async function POST(req: Request) {
               reportJson: humanReadableReport as any,
               status: 'completed',
             },
-          });
-          console.log(`[SubmitRoute] Successfully persisted ExamAttempt & GuidanceReport in PostgreSQL for attempt ${effectiveAttemptId}`);
-        } catch (pgErr: any) {
-          console.error('[SubmitRoute] PostgreSQL ExamAttempt upsert warning:', pgErr?.message || pgErr);
-        }
+          }),
+        ]);
+        persisted = true;
+        console.log(`[SubmitRoute] Saved ExamAttempt & GuidanceReport for attempt ${effectiveAttemptId}`);
+      } catch (pgErr: any) {
+        console.error(`[SubmitRoute] Failed to save attempt ${effectiveAttemptId}:`, pgErr?.message || pgErr);
+        return saveFailed(effectiveAttemptId);
       }
-    } catch (cacheErr) {
-      console.error('[SubmitRoute] Caching/persistence warning:', cacheErr);
+    }
+
+    // Redis is only a cache (TTL 7 days); a failure here must not fail a saved submission.
+    try {
+      const sessionJson = JSON.stringify({
+        userId,
+        attemptId: effectiveAttemptId,
+        paperId: dbPaper?.id || paperId,
+        paperTitle: activePaperTitle,
+        answers,
+        review,
+        visited,
+        telemetry,
+        subjectTimeSpent,
+        humanReadableReport,
+      });
+      await Promise.all([
+        redis.set(`student:${userId}:latest_exam_analysis`, sessionJson, 'EX', 86400 * 7),
+        redis.set(`exam:${effectiveAttemptId}:analysis`, sessionJson, 'EX', 86400 * 7),
+        redis.set(paperAttemptCacheKey(String(paperId), userId), sessionJson, 'EX', 86400 * 7),
+      ]);
+    } catch (cacheErr: any) {
+      console.warn('[SubmitRoute] Redis cache write failed (attempt is saved in PostgreSQL):', cacheErr?.message || cacheErr);
     }
 
     // 4. Pre-generate the diagnostic report after the response is sent
@@ -257,6 +266,7 @@ export async function POST(req: Request) {
 
     return NextResponse.json({
       success: true,
+      persisted,
       attemptId: humanReadableReport.attemptId,
       score: humanReadableReport.scores.totalAwarded,
       accuracy: humanReadableReport.scores.accuracyRate,

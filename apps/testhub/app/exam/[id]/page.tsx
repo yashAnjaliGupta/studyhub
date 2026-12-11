@@ -11,6 +11,7 @@ import { TestHubLoader } from '../../../components/testhub-loader';
 import type { ProcessedPaper, ProcessedQuestion, QuestionType } from '../../../lib/paper-service';
 import { getCachedPaper, fetchFullPaper, setCachedPaper, clearCachedPaper } from '../../../lib/paper-cache';
 import { saveExamSession, getExamSession, clearExamSession } from '../../../lib/exam-session';
+import { submitExam } from '../../../lib/exam-submit';
 import {
   Bookmark,
   Info,
@@ -161,6 +162,12 @@ export default function ExamPage() {
   const [zoomScale, setZoomScale] = useState(100);
   const [highContrast, setHighContrast] = useState(false);
   const [showSubmitModal, setShowSubmitModal] = useState(false);
+  // Submission is only final once the server confirms it was saved
+  const [submitStatus, setSubmitStatus] = useState<'idle' | 'saving' | 'failed'>('idle');
+  const [submitError, setSubmitError] = useState<string | null>(null);
+  const pendingSubmitRef = useRef<{ payload: any; reason?: string; isAutoSub: boolean } | null>(null);
+  // Timer and proctoring handlers are created once; they must call the latest submit (with current answers)
+  const finalSubmitRef = useRef<(reason?: string) => void>(() => {});
 
   // Proctoring & Safety Handler State
   const [isTestStarted, setIsTestStarted] = useState(false);
@@ -362,7 +369,7 @@ export default function ExamPage() {
     const interval = window.setInterval(() => {
       setSeconds((prev) => {
         if (prev <= 1) {
-          handleFinalSubmit('time_expired');
+          queueMicrotask(() => finalSubmitRef.current('time_expired'));
           return 0;
         }
         return prev - 1;
@@ -398,8 +405,7 @@ export default function ExamPage() {
           // Violation 3: Auto Submit!
           setShowWarningModal(false);
           setAutoSubmitted(true);
-          isSubmittingRef.current = true;
-          handleFinalSubmit('proctoring_violation');
+          queueMicrotask(() => finalSubmitRef.current('proctoring_violation'));
         }
         return nextCount;
       });
@@ -760,6 +766,8 @@ export default function ExamPage() {
   };
 
   const handleFinalSubmit = async (reason?: string) => {
+    // Timer and proctoring can fire more than once; only one submission at a time
+    if (isSubmittingRef.current) return;
     isSubmittingRef.current = true;
     if (typeof document !== 'undefined' && document.fullscreenElement) {
       document.exitFullscreen().catch(() => {});
@@ -770,7 +778,7 @@ export default function ExamPage() {
     const timeSpent = Math.max(0, totalSecs - seconds);
     const isAutoSub = Boolean(reason && reason !== 'user_submitted');
 
-    const sessionPayload = {
+    const payload = {
       attemptId,
       userId,
       paperId: id,
@@ -781,8 +789,8 @@ export default function ExamPage() {
       durationSeconds: totalSecs,
       timeSpentSeconds: timeSpent,
       answers,
-      review: Array.from(review),
-      visited: Array.from(visited),
+      review: Array.from(review) as string[],
+      visited: Array.from(visited) as string[],
       autoSubmitted: isAutoSub,
       autoSubmitReason: reason,
       violationsCount,
@@ -790,31 +798,55 @@ export default function ExamPage() {
       subjectTimeSpent: subjectTimeSpentRef.current,
     };
 
-    // Persist full telemetry locally
-    saveExamSession(id, sessionPayload);
+    // Keep the answers on this device as NOT submitted until the server confirms the save,
+    // so a refresh after a failed submit restores them instead of clearing them.
+    saveExamSession(id, { ...payload, isSubmitted: false, submittedAt: 0 });
 
-    // Publish attempt_submitted event to Kafka telemetry pipeline
+    pendingSubmitRef.current = { payload, reason, isAutoSub };
+    setShowSubmitModal(false);
+    await sendPendingSubmission();
+  };
+  finalSubmitRef.current = handleFinalSubmit;
+
+  const sendPendingSubmission = async () => {
+    const pending = pendingSubmitRef.current;
+    if (!pending) return;
+    setSubmitStatus('saving');
+    setSubmitError(null);
+
+    const result = await submitExam(pending.payload);
+    if (!result.ok) {
+      setSubmitStatus('failed');
+      setSubmitError(
+        result.status === 401
+          ? 'Your session has expired. Sign in again in a new tab, then retry. Your answers are kept on this device.'
+          : result.error || 'We could not save your submission.'
+      );
+      return;
+    }
+
+    saveExamSession(id, pending.payload);
     trackAttemptSubmitted(attemptId, {
       paperId: id,
-      answersCount: Object.keys(answers).length,
+      answersCount: Object.keys(pending.payload.answers || {}).length,
       totalQuestions: questions.length,
-      timeSpentSeconds: timeSpent,
-      reason: reason || 'user_submitted',
+      timeSpentSeconds: pending.payload.timeSpentSeconds,
+      reason: pending.reason || 'user_submitted',
     });
+    pendingSubmitRef.current = null;
+    setSubmitStatus('idle');
 
-    // Send single consolidated submission payload to /api/exam/submit
-    try {
-      fetch('/api/exam/submit', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(sessionPayload),
-      }).catch((e) => console.warn('[ExamSubmit] Non-blocking submit API call error:', e));
-    } catch {}
-
-    setShowSubmitModal(false);
-
-    const targetUrl = `/exam/${encodeURIComponent(id)}/results${isAutoSub ? `?autoSubmitted=true&reason=${encodeURIComponent(reason || '')}` : ''}`;
+    const reason = pending.reason || '';
+    const targetUrl = `/exam/${encodeURIComponent(id)}/results${pending.isAutoSub ? `?autoSubmitted=true&reason=${encodeURIComponent(reason)}` : ''}`;
     router.push(targetUrl);
+  };
+
+  // A manual submit that failed can go back to the exam; auto-submits (time up, proctoring) can only retry
+  const returnToExamAfterFailedSubmit = () => {
+    pendingSubmitRef.current = null;
+    setSubmitStatus('idle');
+    setSubmitError(null);
+    isSubmittingRef.current = false;
   };
 
   // Candidate display name & roll number mapped from session
@@ -1496,6 +1528,47 @@ export default function ExamPage() {
                 </button>
               </div>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* SUBMISSION SAVING / FAILED: shown for manual and automatic submits */}
+      {submitStatus !== 'idle' && (
+        <div className="fixed inset-0 z-[10000] flex items-center justify-center bg-black/60 backdrop-blur-xs p-4">
+          <div className="max-w-md w-full bg-white rounded-xl shadow-2xl border border-slate-200 p-6 space-y-4 text-center">
+            {submitStatus === 'saving' ? (
+              <>
+                <TestHubLoader size={32} text="Saving your submission..." />
+                <p className="text-xs text-slate-600">Please keep this page open.</p>
+              </>
+            ) : (
+              <>
+                <div className="mx-auto size-12 rounded-full bg-red-50 border border-red-200 grid place-items-center text-red-600">
+                  <AlertTriangle className="size-6" />
+                </div>
+                <h3 className="text-base font-extrabold text-[#1f2229]">Your submission was not saved</h3>
+                <p className="text-xs text-slate-600">{submitError}</p>
+                <p className="text-xs text-slate-500">
+                  Your answers are kept on this device. Check your internet connection and try again.
+                </p>
+                <div className="flex items-center justify-center gap-3 pt-1">
+                  {!pendingSubmitRef.current?.isAutoSub && (
+                    <button
+                      onClick={returnToExamAfterFailedSubmit}
+                      className="px-4 py-2 rounded border border-slate-300 text-slate-700 hover:bg-slate-50 font-bold text-xs"
+                    >
+                      Back to Exam
+                    </button>
+                  )}
+                  <button
+                    onClick={() => sendPendingSubmission()}
+                    className="px-5 py-2 rounded bg-[#449d44] hover:bg-green-700 text-white font-bold text-xs"
+                  >
+                    Retry Submission
+                  </button>
+                </div>
+              </>
+            )}
           </div>
         </div>
       )}

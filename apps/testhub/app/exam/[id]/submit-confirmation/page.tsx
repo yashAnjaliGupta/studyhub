@@ -1,9 +1,10 @@
 'use client';
 
 import { useParams, useRouter, useSearchParams } from 'next/navigation';
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import { PageContainer, PageHeading, MetricCard, Panel } from '../../../../components/ui';
 import { getExamSession, saveExamSession } from '../../../../lib/exam-session';
+import { submitExam } from '../../../../lib/exam-submit';
 
 export default function ExamSubmitConfirmationPage() {
   const { id } = useParams<{ id: string }>();
@@ -24,7 +25,42 @@ export default function ExamSubmitConfirmationPage() {
   const visitedCount = sessionData?.visited?.length || 0;
   const notAnsweredCount = Math.max(0, visitedCount - answeredCount);
 
-  const submit = () => {
+  const [saving, setSaving] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
+
+  // The attempt only counts as submitted once the server confirms it was saved
+  const submit = async () => {
+    if (saving) return;
+    setSaving(true);
+    setSubmitError(null);
+
+    const result = await submitExam({
+      attemptId,
+      userId,
+      paperId: id,
+      paperTitle: sessionData?.paperTitle,
+      answers: sessionData?.answers || {},
+      review: sessionData?.review || [],
+      visited: sessionData?.visited || [],
+      telemetry: sessionData?.telemetry || {},
+      subjectTimeSpent: sessionData?.subjectTimeSpent || {},
+      durationSeconds: sessionData?.durationSeconds,
+      timeSpentSeconds: sessionData?.timeSpentSeconds,
+      violationsCount: sessionData?.violationsCount,
+      autoSubmitted,
+      autoSubmitReason: reason,
+    });
+
+    if (!result.ok) {
+      setSaving(false);
+      setSubmitError(
+        result.status === 401
+          ? 'Your session has expired. Sign in again in a new tab, then retry. Your answers are kept on this device.'
+          : `${result.error || 'We could not save your submission.'} Your answers are kept on this device.`
+      );
+      return;
+    }
+
     if (sessionData) {
       saveExamSession(id, {
         ...sessionData,
@@ -32,28 +68,6 @@ export default function ExamSubmitConfirmationPage() {
         submittedAt: sessionData.submittedAt || Date.now(),
       });
     }
-
-    try {
-      fetch('/api/exam/submit', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          attemptId,
-          userId,
-          paperId: id,
-          paperTitle: sessionData?.paperTitle,
-          answers: sessionData?.answers || {},
-          telemetry: sessionData?.telemetry || {},
-          subjectTimeSpent: sessionData?.subjectTimeSpent || {},
-          durationSeconds: sessionData?.durationSeconds,
-          timeSpentSeconds: sessionData?.timeSpentSeconds,
-          violationsCount: sessionData?.violationsCount,
-          autoSubmitted,
-          autoSubmitReason: reason,
-        }),
-      }).catch((e) => console.warn('[ExamSubmit] Submit API call error:', e));
-    } catch {}
-
     router.push(`/exam/${id}/results`);
   };
 
@@ -111,8 +125,19 @@ export default function ExamSubmitConfirmationPage() {
           )}
           <div className="mt-6 flex flex-col-reverse gap-3 sm:flex-row sm:justify-between">
             <button onClick={() => router.push(`/exam/${id}`)} className="rounded-lg border border-[#d9e1ec] bg-white px-4 py-2.5 text-sm font-semibold text-[#0875f9] hover:bg-slate-50">Continue practice</button>
-            <button onClick={submit} className="rounded-lg bg-[#35a853] px-5 py-2.5 text-sm font-bold text-white hover:bg-green-700">Yes, submit practice</button>
+            <button
+              onClick={submit}
+              disabled={saving}
+              className="rounded-lg bg-[#35a853] px-5 py-2.5 text-sm font-bold text-white hover:bg-green-700 disabled:opacity-60"
+            >
+              {saving ? 'Saving...' : submitError ? 'Retry submission' : 'Yes, submit practice'}
+            </button>
           </div>
+          {submitError && (
+            <p role="alert" className="mt-3 rounded-lg border border-red-200 bg-red-50 p-3 text-xs font-medium text-red-800">
+              {submitError}
+            </p>
+          )}
         </Panel>
         <Panel className="p-5">
           <h2 className="text-sm font-bold text-[#102a56]">What happens next?</h2>
