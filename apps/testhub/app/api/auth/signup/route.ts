@@ -78,7 +78,7 @@ export async function POST(req: Request) {
     });
 
     // Clean up OTP on success
-    deleteOtp(normalizedEmail);
+    await deleteOtp(normalizedEmail);
 
     return NextResponse.json(
       {

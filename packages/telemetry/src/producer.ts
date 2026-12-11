@@ -110,9 +110,9 @@ export async function connectProducer(): Promise<Producer> {
 }
 
 export function resolveKafkaTopic(event: Record<string, unknown>, explicitTopic?: string): string {
+  // Only server code may choose a topic. Event fields such as `topic` (the question's
+  // syllabus topic) or `topic_name` come from the browser and must not pick the Kafka topic.
   if (explicitTopic) return explicitTopic;
-  if (typeof event.topic === 'string' && event.topic) return event.topic;
-  if (typeof event.topic_name === 'string' && event.topic_name) return event.topic_name;
 
   if (isExamTelemetryEvent(event)) {
     return process.env.KAFKA_EXAM_TOPIC ?? 'exam-telemetry';

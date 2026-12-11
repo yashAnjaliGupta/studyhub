@@ -1,4 +1,17 @@
 import { Resend } from "resend";
+import { randomInt, timingSafeEqual } from "crypto";
+import { rateLimit, resetRateLimit } from "./rate-limit";
+
+const OTP_MAX_VERIFY_ATTEMPTS = 5;
+const OTP_VERIFY_WINDOW_SEC = 15 * 60;
+const OTP_MAX_SENDS = 3;
+const OTP_SEND_WINDOW_SEC = 15 * 60;
+
+function otpEquals(a: string, b: string): boolean {
+  const left = Buffer.from(a);
+  const right = Buffer.from(b);
+  return left.length === right.length && timingSafeEqual(left, right);
+}
 
 export interface OtpRecord {
   otp: string;
@@ -51,6 +64,8 @@ export async function setOtp(email: string, otp: string, ttlMinutes = 10): Promi
 
   // Persist to Upstash Redis if configured
   await redisCommand(`set/otp:${encodeURIComponent(normalized)}/${encodeURIComponent(otp.trim())}?ex=${ttlSeconds}`);
+  // A fresh code gets a fresh set of verify attempts
+  await resetRateLimit(`otp-verify:${normalized}`);
 }
 
 /**
@@ -87,6 +102,17 @@ export async function verifyOtpAsync(
   }
 
   const normalized = email.trim().toLowerCase();
+
+  // Limit guesses: after too many wrong tries the code is destroyed
+  const attempt = await rateLimit(`otp-verify:${normalized}`, OTP_MAX_VERIFY_ATTEMPTS, OTP_VERIFY_WINDOW_SEC);
+  if (!attempt.allowed) {
+    await deleteOtp(normalized);
+    return {
+      valid: false,
+      reason: "Too many incorrect attempts. Please request a new verification code.",
+    };
+  }
+
   const storedOtp = await getOtp(normalized);
 
   if (!storedOtp) {
@@ -96,7 +122,7 @@ export async function verifyOtpAsync(
     };
   }
 
-  if (storedOtp !== enteredOtp.trim()) {
+  if (!otpEquals(String(storedOtp), enteredOtp.trim())) {
     return {
       valid: false,
       reason: "Invalid verification code. Please check your email and try again.",
@@ -135,7 +161,7 @@ export function verifyOtp(
     };
   }
 
-  if (record.otp !== enteredOtp.trim()) {
+  if (!otpEquals(record.otp, enteredOtp.trim())) {
     return {
       valid: false,
       reason: "Invalid verification code. Please check your email and try again.",
@@ -158,7 +184,7 @@ export async function deleteOtp(email: string): Promise<void> {
  * Generates a secure random 6-digit numeric OTP string.
  */
 export function generateOtp(): string {
-  return Math.floor(100000 + Math.random() * 900000).toString();
+  return randomInt(100000, 1000000).toString();
 }
 
 export interface OtpEmailParams {
@@ -305,6 +331,8 @@ export interface SendOtpResult {
   message: string;
   devOtp?: string;
   error?: string;
+  /** Set when the send was refused by the rate limiter. */
+  retryAfterSec?: number;
 }
 
 /**
@@ -321,10 +349,27 @@ export async function sendOtpEmail({
 }): Promise<SendOtpResult> {
   const normalizedEmail = email.trim().toLowerCase();
   const apiKey = process.env.RESEND_API_KEY;
+  const isProduction = process.env.NODE_ENV === "production";
+
+  if (isProduction && !apiKey) {
+    // Never fall back to returning the code to the browser in production
+    throw new Error("Email service is not configured. Please try again later.");
+  }
+
+  const sendLimit = await rateLimit(`otp-send:${normalizedEmail}`, OTP_MAX_SENDS, OTP_SEND_WINDOW_SEC);
+  if (!sendLimit.allowed) {
+    return {
+      success: false,
+      message: "Too many verification codes requested.",
+      error: `Too many verification codes requested. Please wait ${Math.ceil(sendLimit.retryAfterSec / 60)} minute(s) and try again.`,
+      retryAfterSec: sendLimit.retryAfterSec,
+    };
+  }
+
   const otp = generateOtp();
 
   await setOtp(normalizedEmail, otp, expiresInMinutes);
-  if (process.env.NODE_ENV !== "production") {
+  if (!isProduction) {
     console.log(`[OTP GENERATED - ${appName}] ${normalizedEmail} -> ${otp}`);
   } else {
     console.log(`[OTP GENERATED - ${appName}] ${normalizedEmail}`);
@@ -360,15 +405,13 @@ export async function sendOtpEmail({
       throw new Error(error.message || "Failed to send email via Resend.");
     }
   } else {
-    console.warn(
-      `[Resend Warning] RESEND_API_KEY not configured. OTP generated for ${normalizedEmail}: ${otp}`
-    );
+    console.warn(`[Resend Warning] RESEND_API_KEY not configured (development). OTP not emailed.`);
   }
 
   return {
     success: true,
     message: "Verification code sent successfully.",
-    ...(!apiKey || process.env.NODE_ENV !== "production" ? { devOtp: otp } : {}),
+    ...(!isProduction ? { devOtp: otp } : {}),
   };
 }
 

@@ -20,10 +20,11 @@ export const authOptions: NextAuthOptions = {
         }
         const user = await client.user.findFirst({
           where: {
-            email: credentials.email,
+            email: credentials.email.trim().toLowerCase(),
           },
         });
-        if (user) {
+        // Google-only accounts have no password; refuse instead of crashing bcrypt.
+        if (user && user.password) {
           const result = await bcrypt.compare(credentials.password, user.password);
           if (result) {
             return {
@@ -212,5 +213,7 @@ export async function comparePassword(password: string, hash: string): Promise<b
 }
 
 export * from "./otp";
+export * from "./rate-limit";
+export * from "./guards";
 
 export { getServerSession, NextAuth, bcrypt };

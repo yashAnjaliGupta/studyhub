@@ -1,9 +1,15 @@
 import { NextResponse, after } from 'next/server';
 import { sendTelemetryEvent, type TelemetryEvent } from '@repo/telemetry/producer';
 
+const MAX_BODY_BYTES = 64 * 1024;
+
 export async function POST(request: Request) {
   try {
-    const body = await request.json();
+    const raw = await request.text();
+    if (raw.length > MAX_BODY_BYTES) {
+      return NextResponse.json({ error: 'Telemetry payload too large' }, { status: 413 });
+    }
+    const body = JSON.parse(raw);
 
     // Basic validation
     if (!body.event_id || typeof body.timestamp !== 'number' || (!body.event_type && !body.eventType)) {

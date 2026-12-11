@@ -8,7 +8,7 @@ import {
   openAnthropicMessageStream,
 } from "@repo/ai";
 import { getServerSession } from "next-auth";
-import { authOptions } from "@repo/auth";
+import { authOptions, rateLimit, sessionUserId, tooManyRequests } from "@repo/auth";
 import { redis } from "../../../lib/redis";
 
 const embeddingProvider = new TitanV2EmbeddingProvider();
@@ -225,11 +225,20 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    const userKey = sessionUserId(session) || "unknown";
+    const limit = await rateLimit(`studyhub-chat:${userKey}`, 30, 600);
+    if (!limit.allowed) {
+      return tooManyRequests(limit.retryAfterSec, "You are sending messages too quickly. Please wait a moment.");
+    }
+
     const body = await req.json();
     const { query, chapterId, fileId, currentPage } = body;
 
     if (!query || typeof query !== "string" || !query.trim()) {
       return NextResponse.json({ error: "Query is required" }, { status: 400 });
+    }
+    if (query.length > 4000) {
+      return NextResponse.json({ error: "Question is too long (max 4,000 characters)." }, { status: 400 });
     }
 
     if (!chapterId && !fileId) {
@@ -266,7 +275,6 @@ export async function POST(req: NextRequest) {
          ORDER BY "pageNumber" ASC, "chunkIndex" ASC`,
         fileId
       );
-      console.log(allChunks)
     }
 
     if (!allChunks || allChunks.length === 0) {

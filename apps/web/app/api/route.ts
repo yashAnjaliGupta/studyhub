@@ -60,7 +60,26 @@ export async function GET(req: NextRequest) {
   }
 
   try {
-    const response = await fetch(url);
+    // Follow redirects by hand so every hop is checked against the allow-list
+    // (automatic redirects would let an allowed host bounce us to an internal address).
+    let target = url;
+    let response: Response | null = null;
+    for (let hop = 0; hop <= 3; hop++) {
+      response = await fetch(target, { redirect: "manual", signal: AbortSignal.timeout(30000) });
+      if (response.status < 300 || response.status >= 400) break;
+      const location = response.headers.get("location");
+      if (!location) break;
+      const next = new URL(location, target).toString();
+      if (!isAllowedUrl(next)) {
+        return new NextResponse("Forbidden redirect target", { status: 403 });
+      }
+      target = next;
+      response = null;
+    }
+
+    if (!response) {
+      return new NextResponse("Too many redirects", { status: 508 });
+    }
 
     if (!response.ok) {
       return new NextResponse("Failed to fetch PDF", {

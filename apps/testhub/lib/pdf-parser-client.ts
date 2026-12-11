@@ -156,6 +156,8 @@ export async function parsePdfWithService(params: {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
+        // Must match PARSER_API_TOKEN on the parser service (optional in local dev)
+        ...(process.env.PDF_PARSER_API_TOKEN ? { 'X-Parser-Token': process.env.PDF_PARSER_API_TOKEN } : {}),
       },
       body: JSON.stringify(params),
       signal: AbortSignal.timeout(300000), // 5m timeout for full-paper parallel workers

@@ -9,53 +9,53 @@ import {
 } from '@repo/ai';
 import { ConverseStreamCommand } from '@aws-sdk/client-bedrock-runtime';
 import type { HumanReadableExamReport } from '@repo/exam-core';
-import { getServerSession, authOptions } from '@repo/auth';
+import { getSessionUserId, rateLimit, tooManyRequests, unauthorized } from '@repo/auth';
 
 export async function POST(req: Request) {
   try {
-    const session = await getServerSession(authOptions);
+    const userId = await getSessionUserId();
+    if (!userId) return unauthorized();
+
+    const limit = await rateLimit(`ai-report:${userId}`, 10, 3600);
+    if (!limit.allowed) return tooManyRequests(limit.retryAfterSec);
+
     const body = await req.json().catch(() => ({}));
-    const { attemptId, userId: clientUserId } = body;
-    const sessionUserId = (session?.user as any)?.id ? String((session?.user as any).id) : session?.user?.email;
-    const userId = sessionUserId || clientUserId;
+    const attemptId: string | undefined = typeof body?.attemptId === 'string' ? body.attemptId : undefined;
 
-    if (!attemptId && !userId) {
-      return NextResponse.json({ error: 'Missing attemptId or userId parameter' }, { status: 400 });
-    }
-
-    // 1. Fetch pre-baked analysis report from Redis (< 2ms) or PostgreSQL fallback
-    let rawReport = null;
-    if (attemptId) {
-      rawReport = await redis.get(`exam:${attemptId}:analysis`);
-    }
-    if (!rawReport && userId) {
-      rawReport = await redis.get(`student:${userId}:latest_exam_analysis`);
-    }
-
-    let report: HumanReadableExamReport | null = null;
-    if (rawReport) {
+    // 1. Pre-baked analysis from Redis, only if it belongs to this user
+    const readOwned = (
+      raw: string | null,
+      requireOwner: boolean
+    ): { report: HumanReadableExamReport; attemptId?: string } | null => {
+      if (!raw) return null;
       try {
-        const parsed = JSON.parse(rawReport);
-        report = (parsed.humanReadableReport || parsed.report || parsed) as HumanReadableExamReport;
-      } catch {}
-    }
+        const parsed = JSON.parse(raw);
+        if (requireOwner && parsed?.userId !== userId) return null;
+        return {
+          report: (parsed.humanReadableReport || parsed.report || parsed) as HumanReadableExamReport,
+          attemptId: parsed.attemptId,
+        };
+      } catch {
+        return null;
+      }
+    };
+    let found = attemptId ? readOwned(await redis.get(`exam:${attemptId}:analysis`), true) : null;
+    if (!found) found = readOwned(await redis.get(`student:${userId}:latest_exam_analysis`), false);
+    let report: HumanReadableExamReport | null = found?.report ?? null;
+    let resolvedAttemptId: string | undefined = found?.attemptId;
 
+    // 2. PostgreSQL fallback, scoped to this student's attempts
     if (!report && attemptId) {
-      // Fallback to PostgreSQL
       try {
-        const dbReport = await prisma.aIGuidanceReport.findFirst({
-          where: { attemptId },
+        const dbAttempt = await prisma.examAttempt.findFirst({
+          where: { studentId: userId, OR: [{ id: attemptId }, { paperId: attemptId }] },
           orderBy: { createdAt: 'desc' },
+          include: { guidanceReports: { where: { reportVersion: 'v1.0-telemetry' } } },
         });
-        if (dbReport?.reportJson) {
-          report = dbReport.reportJson as any;
-        } else {
-          const dbAttempt = await prisma.examAttempt.findFirst({
-            where: { OR: [{ id: attemptId }, { paperId: attemptId }] },
-            orderBy: { createdAt: 'desc' },
-          });
-          const config = (dbAttempt?.config as any) || {};
-          report = config.humanReadableReport || null;
+        if (dbAttempt) {
+          resolvedAttemptId = dbAttempt.id;
+          const config = (dbAttempt.config as any) || {};
+          report = (dbAttempt.guidanceReports?.[0]?.reportJson as any) || config.humanReadableReport || null;
         }
       } catch {}
     }
@@ -194,8 +194,13 @@ Keep it direct, professional, motivating, structured, and free of fluff.
         controller.close();
 
         // Persist AI coaching report into PostgreSQL AIGuidanceReport table
-        const targetAttemptId = attemptId || report.attemptId;
-        if (fullAiText && targetAttemptId) {
+        const targetAttemptId = resolvedAttemptId || report?.attemptId;
+        const ownsAttempt = targetAttemptId
+          ? await prisma.examAttempt
+              .findFirst({ where: { id: targetAttemptId, studentId: userId }, select: { id: true } })
+              .catch(() => null)
+          : null;
+        if (fullAiText && targetAttemptId && ownsAttempt) {
           try {
             await prisma.aIGuidanceReport.upsert({
               where: {
@@ -232,7 +237,7 @@ Keep it direct, professional, motivating, structured, and free of fluff.
     });
   } catch (err: any) {
     console.error('[AIReportAPI] Failed to stream AI report:', err?.message || err);
-    return NextResponse.json({ error: 'Failed to generate AI report', message: err?.message }, { status: 500 });
+    return NextResponse.json({ error: 'Failed to generate AI report' }, { status: 500 });
   }
 }
 

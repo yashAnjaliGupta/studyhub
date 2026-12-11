@@ -5,15 +5,26 @@ import { getDynamicPaper } from '../../../../lib/dynamic-paper-provider';
 import { JEE_MAIN_DEFAULT_PAPER } from '../../../../lib/jee-mock-paper';
 import { classifyExamTelemetry } from '@repo/exam-core';
 import type { Question } from '@repo/exam-core';
-import { getServerSession, authOptions } from '@repo/auth';
+import { getSessionUserId, rateLimit, tooManyRequests, unauthorized } from '@repo/auth';
+import {
+  generatePersonalizedReport,
+  paperAttemptCacheKey,
+} from '../../../../lib/diagnostic-report-service';
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export async function POST(req: Request) {
   try {
-    const session = await getServerSession(authOptions);
+    // Identity comes only from the server session, never from the request body
+    const userId = await getSessionUserId();
+    if (!userId) return unauthorized('Please sign in to submit your exam.');
+
+    const limit = await rateLimit(`exam-submit:${userId}`, 30, 3600);
+    if (!limit.allowed) return tooManyRequests(limit.retryAfterSec);
+
     const payload = await req.json();
     const {
       attemptId,
-      userId: clientUserId = 'anonymous',
       paperId,
       paperTitle,
       answers = {},
@@ -27,10 +38,6 @@ export async function POST(req: Request) {
       autoSubmitted = false,
       autoSubmitReason,
     } = payload;
-
-    // Use verified session identity when authenticated
-    const sessionUserId = (session?.user as any)?.id ? String((session?.user as any).id) : session?.user?.email;
-    const userId = sessionUserId || clientUserId;
 
     if (!paperId) {
       return NextResponse.json({ error: 'Missing paperId in submission payload' }, { status: 400 });
@@ -113,10 +120,16 @@ export async function POST(req: Request) {
     }
 
     // 2. Run deterministic behavioral classification (< 15ms in-memory)
-    const isUuid = Boolean(attemptId && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(attemptId));
-    const effectiveAttemptId = isUuid
-      ? attemptId
-      : (typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `00000000-0000-4000-8000-${Date.now().toString(16).padStart(12, '0')}`);
+    let effectiveAttemptId: string =
+      typeof attemptId === 'string' && UUID_RE.test(attemptId) ? attemptId : crypto.randomUUID();
+
+    // An attempt id that already belongs to another student is never reused
+    const existingAttempt = await prisma.examAttempt
+      .findUnique({ where: { id: effectiveAttemptId }, select: { studentId: true } })
+      .catch(() => null);
+    if (existingAttempt && existingAttempt.studentId !== userId) {
+      effectiveAttemptId = crypto.randomUUID();
+    }
 
     const { humanReadableReport, normalizedRecord } = classifyExamTelemetry({
       submission: {
@@ -141,10 +154,11 @@ export async function POST(req: Request) {
     try {
       const studentCacheKey = `student:${userId}:latest_exam_analysis`;
       const attemptCacheKey = `exam:${effectiveAttemptId}:analysis`;
-      const paperCacheKey = `paper:${paperId}:latest_attempt`;
+      const paperCacheKey = paperAttemptCacheKey(String(paperId), userId);
 
-      // A) Hot Cache in Redis (TTL: 7 days)
+      // A) Hot Cache in Redis (TTL: 7 days). userId marks the owner for later reads.
       const sessionToCache = {
+        userId,
         attemptId: effectiveAttemptId,
         paperId: dbPaper?.id || paperId,
         paperTitle: activePaperTitle,
@@ -168,7 +182,7 @@ export async function POST(req: Request) {
             where: { id: effectiveAttemptId },
             create: {
               id: effectiveAttemptId,
-              studentId: String(userId || 'anonymous'),
+              studentId: userId,
               paperId: dbPaper.id,
               status: 'SUBMITTED',
               startedAt: new Date(Date.now() - (timeSpentSeconds || 3600) * 1000),
@@ -232,13 +246,14 @@ export async function POST(req: Request) {
       console.error('[SubmitRoute] Caching/persistence warning:', cacheErr);
     }
 
-    // 4. Asynchronously pre-generate the 6-Section Diagnostic Report in background
-    try {
-      const origin = req.headers.get('origin') || 'http://localhost:3001';
-      fetch(`${origin}/api/exam/diagnostic-report/${encodeURIComponent(effectiveAttemptId)}`, {
-        method: 'POST',
-      }).catch(() => {});
-    } catch {}
+    // 4. Pre-generate the diagnostic report after the response is sent
+    after(async () => {
+      try {
+        await generatePersonalizedReport(effectiveAttemptId, userId);
+      } catch (err: any) {
+        console.warn('[SubmitRoute] Background diagnostic report failed:', err?.message || err);
+      }
+    });
 
     return NextResponse.json({
       success: true,
@@ -249,7 +264,7 @@ export async function POST(req: Request) {
     });
   } catch (error: any) {
     console.error('[SubmitRoute] Error processing exam submission:', error?.message || error);
-    return NextResponse.json({ error: 'Failed to process exam submission', message: error?.message }, { status: 500 });
+    return NextResponse.json({ error: 'Failed to process exam submission' }, { status: 500 });
   }
 }
 

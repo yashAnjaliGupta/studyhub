@@ -1,5 +1,15 @@
 import { NextRequest, NextResponse } from 'next/server';
 import {
+  authOptions,
+  forbidden,
+  getServerSession,
+  isAdminSession,
+  rateLimit,
+  sessionUserId,
+  tooManyRequests,
+  unauthorized,
+} from '@repo/auth';
+import {
   getPaperFromDatabase,
   getPaperMetadataFromDatabase,
   extractAndPopulatePaper,
@@ -69,6 +79,11 @@ export async function POST(
     { params }: { params: Promise<{ id: string }> }
   ) {
     try {
+      const session = await getServerSession(authOptions);
+      const userId = sessionUserId(session);
+      if (!userId) return unauthorized('Please sign in to open this paper.');
+      const isAdmin = isAdminSession(session);
+
       const rawParams = await params;
       const rawId = rawParams?.id;
 
@@ -83,6 +98,11 @@ export async function POST(
       const force = request.nextUrl.searchParams.get('force') === 'true';
       const examParam = request.nextUrl.searchParams.get('exam');
 
+      // Re-extracting an existing paper, or extracting from an arbitrary URL, is admin-only
+      if (!isAdmin && (force || /^https?:\/\//i.test(id))) {
+        return forbidden('Only admins can re-extract papers or extract from a URL.');
+      }
+
       // Check if it already exists (unless force is requested)
       if (!force) {
         let paper = await getPaperFromDatabase(id);
@@ -92,6 +112,12 @@ export async function POST(
             paper,
           });
         }
+      }
+
+      // Extraction is expensive (parser + LLM); limit how often a student can trigger it
+      if (!isAdmin) {
+        const limit = await rateLimit(`paper-extract:${userId}`, 5, 3600);
+        if (!limit.allowed) return tooManyRequests(limit.retryAfterSec);
       }
 
       // Run AI extraction pipeline and populate tables
@@ -104,7 +130,7 @@ export async function POST(
     } catch (error) {
       console.error('[API /api/exam/paper/[id]] POST error:', error);
       return NextResponse.json(
-        { status: 'ERROR', message: (error as Error).message || 'Extraction pipeline failed' },
+        { status: 'ERROR', message: 'Extraction pipeline failed. Please try again later.' },
         { status: 500 }
       );
     }

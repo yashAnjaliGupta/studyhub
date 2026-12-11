@@ -43,6 +43,13 @@ export async function POST(req: Request) {
       appName: 'TestHub',
     });
 
+    if (!result.success) {
+      return NextResponse.json(result, {
+        status: 429,
+        headers: { "Retry-After": String(result.retryAfterSec ?? 60) },
+      });
+    }
+
     return NextResponse.json(result);
   } catch (err: any) {
     console.error('[TestHub OTP] Error sending verification code:', err);

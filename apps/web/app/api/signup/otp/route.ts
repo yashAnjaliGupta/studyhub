@@ -42,6 +42,13 @@ export async function POST(request: Request) {
       appName: "StudyHub",
     });
 
+    if (!result.success) {
+      return NextResponse.json(result, {
+        status: 429,
+        headers: { "Retry-After": String(result.retryAfterSec ?? 60) },
+      });
+    }
+
     return NextResponse.json(result);
   } catch (e: any) {
     console.error("[StudyHub OTP] Error sending verification email:", e);

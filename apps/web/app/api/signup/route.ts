@@ -60,7 +60,7 @@ export async function POST(request: Request) {
     });
 
     // Clean up OTP after successful registration
-    deleteOtp(normalizedEmail);
+    await deleteOtp(normalizedEmail);
 
     return NextResponse.json({
       success: true,

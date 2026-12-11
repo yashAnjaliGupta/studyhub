@@ -1,10 +1,11 @@
 import asyncio
 import logging
 import uuid
-from typing import List, Dict, Any, Optional
+from typing import List, Dict, Any, Optional, Tuple
 from ..schemas import ExamPaper, Exam, Subject, Section, Question, Asset
 from .planner import Planner, DocumentBlueprint
 from .workers import QuestionWorker
+from .answer_key import AnswerKey, canonical_subject
 
 logger = logging.getLogger("pdf_parser.assembler")
 
@@ -22,7 +23,8 @@ class CanonicalAssembler:
         full_text: str,
         total_pages: int,
         registered_assets: List[Asset],
-        answer_keys: Dict[int, str],
+        answer_key: "AnswerKey",
+        printed_answers: Optional[Dict[Tuple[int, int], str]] = None,
         exam_type_hint: Optional[str] = None,
         year_hint: Optional[int] = None,
         paper_title_hint: Optional[str] = None
@@ -41,6 +43,13 @@ class CanonicalAssembler:
         # Step 2: Prepare worker tasks for each section across all subjects
         worker_tasks = []
         section_meta_map = [] # stores (subject_idx, section_idx, sec_plan, subj_plan)
+
+        # An answer table without subject headings can only be trusted when question numbers are unique
+        # across the paper (JEE Main). When numbering restarts per subject (JEE Advanced) it is ambiguous.
+        numbering_unique = cls._numbering_is_unique(blueprint.subjects_plan)
+        shared_table = answer_key.table if numbering_unique else \
+            {k: v for k, v in answer_key.table.items() if k is not None}
+        printed_answers = printed_answers or {}
 
         for s_idx, subj_plan in enumerate(blueprint.subjects_plan):
             subj_name = subj_plan.get("name", "General Subject")
@@ -66,7 +75,9 @@ class CanonicalAssembler:
                     section_info=sec_plan,
                     section_text=sec_text,
                     page_assets=sec_assets,
-                    answer_keys=answer_keys
+                    answer_key=cls._section_answer_key(
+                        sec_text, subj_name, sp, ep, printed_answers, shared_table, numbering_unique
+                    )
                 )
                 worker_tasks.append(task)
                 section_meta_map.append((s_idx, sec_idx, sec_plan, subj_plan))
@@ -165,29 +176,38 @@ class CanonicalAssembler:
         )
         return paper
 
-    @classmethod
-    def extract_answer_key(cls, full_text: str) -> Dict[int, str]:
-        """Extracts answer key mapping if present in final pages."""
-        import re
-        answer_keys: Dict[int, str] = {}
-        key_section = None
+    @staticmethod
+    def _section_answer_key(
+        sec_text: str,
+        subject: str,
+        start_page: Optional[int],
+        end_page: Optional[int],
+        printed_answers: Dict[Tuple[int, int], str],
+        shared_table: Dict[Optional[str], Dict[int, str]],
+        numbering_unique: bool,
+    ) -> AnswerKey:
+        """
+        Printed answers for one section. Answers located on the page layout (scoped by the section's
+        page range) win over answers read from the extracted text, whose order can be off.
+        """
+        from_text = AnswerKey.from_text(sec_text, subject=subject)
+        if start_page and end_page:
+            located = {(canonical_subject(subject), n): raw for (page, n), raw in printed_answers.items() if start_page <= page <= end_page}
+        elif numbering_unique:
+            located = {(None, n): raw for (_, n), raw in printed_answers.items()}
+        else:
+            located = {}
+        return from_text.merged_with(AnswerKey(inline=located, table=shared_table))
 
-        markers = ["ANSWER KEY", "ANSWER KEYS", "Answer Key", "Key:"]
-        for marker in markers:
-            if marker in full_text:
-                parts = full_text.split(marker)
-                key_section = parts[-1]
-                break
-
-        if key_section:
-            matches = re.findall(r'(\d+)[\.\s\:\-\)]+\(?([0-9a-zA-Z\.\-]+)\)?', key_section)
-            for q_num_str, ans in matches:
-                try:
-                    q_num = int(q_num_str)
-                    if 1 <= q_num <= 120:
-                        answer_keys[q_num] = ans.strip().upper()
-                except ValueError:
-                    pass
-
-        return answer_keys
-
+    @staticmethod
+    def _numbering_is_unique(subjects_plan: List[Dict[str, Any]]) -> bool:
+        """True when no question number appears in two different subjects' sections."""
+        owner: Dict[int, int] = {}
+        for s_idx, subj in enumerate(subjects_plan):
+            for sec in subj.get("sections", []):
+                start = sec.get("startQuestion", 1)
+                end = sec.get("endQuestion", start)
+                for n in range(start, end + 1):
+                    if owner.setdefault(n, s_idx) != s_idx:
+                        return False
+        return True

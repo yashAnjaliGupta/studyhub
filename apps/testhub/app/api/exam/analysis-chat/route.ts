@@ -8,6 +8,7 @@ import {
   hasAnthropicApiKey,
   invokeAnthropicMessages,
 } from '@repo/ai';
+import { getSessionUserId, rateLimit, tooManyRequests, unauthorized } from '@repo/auth';
 
 export const dynamic = 'force-dynamic';
 
@@ -30,6 +31,12 @@ function getBedrockClient(): BedrockRuntimeClient {
 
 export async function POST(req: Request) {
   try {
+    const userId = await getSessionUserId();
+    if (!userId) return unauthorized('Please sign in to use the AI tutor.');
+
+    const limit = await rateLimit(`analysis-chat:${userId}`, 30, 600);
+    if (!limit.allowed) return tooManyRequests(limit.retryAfterSec, 'You are sending messages too quickly. Please wait a moment.');
+
     const body = await req.json();
     const { messages, examContext, contextData } = body;
 
@@ -56,9 +63,10 @@ Your goals:
 3. Offer concrete exam strategies (how to avoid negative marking, time pacing, question selection).
 4. Keep answers focused, motivating, and easy to read with bullet points when helpful.`;
 
-    const anthropicMessages = messages.map((m: any) => ({
+    // Bound prompt size: last 20 turns, 4,000 characters each
+    const anthropicMessages = messages.slice(-20).map((m: any) => ({
       role: m.role === 'assistant' ? ('assistant' as const) : ('user' as const),
-      content: String(m.content || ''),
+      content: String(m.content || '').slice(0, 4000),
     }));
 
     // Format Bedrock converse messages

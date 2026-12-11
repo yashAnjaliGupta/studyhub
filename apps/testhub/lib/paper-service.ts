@@ -916,9 +916,12 @@ async function runExtractAndPopulatePaper(
   }
 
   let localPdfPath: string | null = null;
-  const candidateScratch = path.resolve(process.cwd(), `scratch/${sourceFile?.fileName || decoded}`);
-  const candidateWithPdf = path.resolve(process.cwd(), `scratch/${sourceFile?.fileName || decoded}.pdf`);
-  const candidateDirect = path.resolve(process.cwd(), `scratch/${decoded}.pdf`);
+  // basename() keeps lookups inside scratch/ even if the id contains "../"
+  const scratchName = path.basename(sourceFile?.fileName || decoded);
+  const scratchDirectName = path.basename(decoded);
+  const candidateScratch = path.resolve(process.cwd(), 'scratch', scratchName);
+  const candidateWithPdf = path.resolve(process.cwd(), 'scratch', `${scratchName}.pdf`);
+  const candidateDirect = path.resolve(process.cwd(), 'scratch', `${scratchDirectName}.pdf`);
   if (fs.existsSync(candidateWithPdf)) {
     localPdfPath = candidateWithPdf;
   } else if (fs.existsSync(candidateScratch) && candidateScratch.endsWith('.pdf')) {
@@ -1078,12 +1081,17 @@ async function runExtractAndPopulatePaper(
       return existingResult;
     }
   } else if (existingPaper) {
-    await prisma.question.deleteMany({
-      where: { paperId: paperIdToSave },
-    });
-    await prisma.paper.delete({
-      where: { id: paperIdToSave },
-    });
+    // Deleting a paper that students have attempted would break their results (and fail on the FK)
+    const attemptCount = await prisma.examAttempt.count({ where: { paperId: paperIdToSave } });
+    if (attemptCount > 0) {
+      throw new Error(
+        `Paper "${paperIdToSave}" has ${attemptCount} exam attempt(s) and cannot be re-extracted in place.`
+      );
+    }
+    await prisma.$transaction([
+      prisma.question.deleteMany({ where: { paperId: paperIdToSave } }),
+      prisma.paper.delete({ where: { id: paperIdToSave } }),
+    ]);
   }
 
   // Normalize topics and pre-resolve or create distinct topics per subject

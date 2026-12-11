@@ -9,6 +9,7 @@ from ..schemas import Question, Option, Asset, AssetRef, QuestionType
 from .latex_sanitizer import LatexSanitizer
 from .llm_client import LLMClient
 from .topics import get_topics_for_subject, normalize_topic_for_subject
+from .answer_key import AnswerKey, resolve_answer
 
 logger = logging.getLogger("pdf_parser.worker")
 
@@ -29,7 +30,7 @@ class QuestionWorker:
         section_info: Dict[str, Any],
         section_text: str,
         page_assets: List[Asset],
-        answer_keys: Dict[int, str]
+        answer_key: AnswerKey
     ) -> List[Question]:
         loop = asyncio.get_event_loop()
         return await loop.run_in_executor(
@@ -39,7 +40,7 @@ class QuestionWorker:
             section_info,
             section_text,
             page_assets,
-            answer_keys
+            answer_key
         )
 
     @classmethod
@@ -49,7 +50,7 @@ class QuestionWorker:
         section_info: Dict[str, Any],
         section_text: str,
         page_assets: List[Asset],
-        answer_keys: Dict[int, str]
+        answer_key: AnswerKey
     ) -> List[Question]:
         start_q = section_info.get("startQuestion", 1)
         end_q = section_info.get("endQuestion", start_q)
@@ -67,7 +68,7 @@ class QuestionWorker:
             section_info=section_info,
             section_text=section_text,
             page_assets=page_assets,
-            answer_keys=answer_keys
+            answer_key=answer_key
         )
 
         found_numbers = set(questions_dict.keys())
@@ -84,7 +85,7 @@ class QuestionWorker:
                 section_info=section_info,
                 section_text=section_text,
                 page_assets=page_assets,
-                answer_keys=answer_keys,
+                answer_key=answer_key,
                 missing_numbers=sorted(missing_numbers)
             )
             for q_num, q_obj in gap_questions.items():
@@ -113,7 +114,7 @@ class QuestionWorker:
         section_info: Dict[str, Any],
         section_text: str,
         page_assets: List[Asset],
-        answer_keys: Dict[int, str]
+        answer_key: AnswerKey
     ) -> Dict[int, Question]:
         asset_hints = [f"- Asset ID '{a.id}' on page {a.pageNumber}: {a.description}" for a in page_assets]
         asset_text = "\n".join(asset_hints) if asset_hints else "None registered"
@@ -155,7 +156,8 @@ MANDATORY EXTRACTION RULES:
    - Leave "options": [].
 5. If a question stem references a figure or diagram (e.g., 'as shown in figure', 'circuit diagram'), include the corresponding asset ID in "images": [{{"assetId": "..."}}].
 6. Identify the specific academic "topic" strictly from the OFFICIAL SYLLABUS CHAPTERS listed above. You MUST pick the exact chapter title from the list that best matches the concepts tested in the question. Do NOT invent new chapter names.
-7. Return ONLY valid JSON matching this schema:
+7. Do NOT solve questions and do NOT mark correct options. Answers are taken only from the printed answer key.
+8. Return ONLY valid JSON matching this schema:
 {{
   "questions": [
     {{
@@ -164,14 +166,13 @@ MANDATORY EXTRACTION RULES:
       "topic": "{candidate_topics[0] if candidate_topics else 'Topic Name'}",
       "question": "Full question stem with KaTeX LaTeX math...",
       "options": [
-        {{ "label": "A", "text": "Option text...", "image": null, "isCorrect": false }},
-        {{ "label": "B", "text": "Option text...", "image": null, "isCorrect": true }},
-        {{ "label": "C", "text": "Option text...", "image": null, "isCorrect": false }},
-        {{ "label": "D", "text": "Option text...", "image": null, "isCorrect": false }}
+        {{ "label": "A", "text": "Option text...", "image": null }},
+        {{ "label": "B", "text": "Option text...", "image": null }},
+        {{ "label": "C", "text": "Option text...", "image": null }},
+        {{ "label": "D", "text": "Option text...", "image": null }}
       ],
       "images": [],
-      "sourcePages": [],
-      "answer": null
+      "sourcePages": []
     }}
   ]
 }}
@@ -193,7 +194,7 @@ Output ONLY the raw JSON object."""
             parsed_json=parsed_json,
             section_info=section_info,
             page_assets=page_assets,
-            answer_keys=answer_keys,
+            answer_key=answer_key,
             subject_name=subject_name
         )
 
@@ -204,7 +205,7 @@ Output ONLY the raw JSON object."""
         section_info: Dict[str, Any],
         section_text: str,
         page_assets: List[Asset],
-        answer_keys: Dict[int, str],
+        answer_key: AnswerKey,
         missing_numbers: List[int]
     ) -> Dict[int, Question]:
         """
@@ -226,6 +227,7 @@ RULES:
 - For choice questions, provide options A, B, C, D with text.
 - For numerical questions, provide "options": [].
 - Identify the academic "topic" strictly from the official syllabus chapters listed above for {subject_name}.
+- Do NOT solve questions or mark correct options; answers come only from the printed key.
 - Return ONLY valid JSON:
 {{
   "questions": [
@@ -236,8 +238,7 @@ RULES:
       "question": "Question stem...",
       "options": [],
       "images": [],
-      "sourcePages": [],
-      "answer": null
+      "sourcePages": []
     }}
   ]
 }}
@@ -258,7 +259,7 @@ Output ONLY raw JSON."""
                 parsed_json=parsed_json,
                 section_info=section_info,
                 page_assets=page_assets,
-                answer_keys=answer_keys,
+                answer_key=answer_key,
                 subject_name=subject_name
             )
         except Exception as e:
@@ -271,7 +272,7 @@ Output ONLY raw JSON."""
         parsed_json: Dict[str, Any],
         section_info: Dict[str, Any],
         page_assets: List[Asset],
-        answer_keys: Dict[int, str],
+        answer_key: AnswerKey,
         subject_name: str = ""
     ) -> Dict[int, Question]:
         q_list = parsed_json.get("questions", [])
@@ -288,9 +289,14 @@ Output ONLY raw JSON."""
             except (ValueError, TypeError):
                 continue
 
-            ans = answer_keys.get(q_num)
-            if ans and not q_dict.get("answer"):
-                q_dict["answer"] = ans
+            # Answers come only from the printed key; anything the model put in "answer"/"isCorrect" is ignored
+            q_kind = q_dict.get("type", q_type)
+            raw_ans = answer_key.lookup(subject_name, q_num)
+            resolved = resolve_answer(
+                raw_ans,
+                has_options=bool(q_dict.get("options")),
+                numeric_question=q_kind == "NUMERICAL",
+            )
 
             # Canonical Option Parsing
             options_objs: List[Option] = []
@@ -316,9 +322,7 @@ Output ONLY raw JSON."""
 
                 clean_opt_text = LatexSanitizer.sanitize(opt.get("text", ""))
 
-                is_correct = opt.get("isCorrect", False)
-                if ans and canonical_lbl:
-                    is_correct = bool(ans == canonical_lbl or ans == {"A": "1", "B": "2", "C": "3", "D": "4"}.get(canonical_lbl))
+                is_correct = bool(resolved and canonical_lbl in resolved.options)
 
                 options_objs.append(
                     Option(
@@ -336,13 +340,16 @@ Output ONLY raw JSON."""
             correct_option_ids = [o.id for o in options_objs if o.isCorrect and o.id]
 
             numerical_answer = None
-            raw_ans_val = q_dict.get("answer")
-            if raw_ans_val is not None:
-                try:
-                    val = float(str(raw_ans_val).strip())
-                    numerical_answer = {"value": val, "tolerance": 0.05, "range": [val - 0.05, val + 0.05]}
-                except (ValueError, TypeError):
-                    pass
+            if resolved and resolved.is_numeric:
+                half_width = (resolved.high - resolved.low) / 2
+                numerical_answer = {
+                    "value": resolved.value,
+                    "tolerance": half_width,
+                    "range": [resolved.low, resolved.high],
+                }
+            if resolved and not resolved.is_numeric and not correct_option_ids:
+                resolved = None  # printed letters did not match any extracted option label
+            answer_source = "key" if resolved else "none"
 
             # Question stem images
             q_images = [
@@ -363,7 +370,7 @@ Output ONLY raw JSON."""
             result[q_num] = Question(
                 id=str(uuid.uuid4()),
                 number=q_num,
-                type=q_dict.get("type", q_type),
+                type=q_kind,
                 question=clean_stem,
                 questionParts=[],
                 options=options_objs,
@@ -371,17 +378,17 @@ Output ONLY raw JSON."""
                 instructions=section_info.get("instructions", []),
                 marks=marks,
                 negativeMarks=neg_marks,
-                answer=q_dict.get("answer"),
-                answerType="string" if q_dict.get("answer") else None,
+                answer=raw_ans if resolved else None,
+                answerType="string" if resolved else None,
                 correctOptionIds=correct_option_ids,
                 numericalAnswer=numerical_answer,
                 suggestedTopic=topic_val,
                 images=q_images,
                 sourcePages=q_dict.get("sourcePages", []),
                 sourceQuestionNumber=str(q_num),
-                confidence=0.99,
-                reviewStatus="NOT_REVIEWED",
-                metadata={"topic": topic_val}
+                confidence=0.99 if resolved else None,
+                reviewStatus="NOT_REVIEWED" if resolved else "REVIEW_REQUIRED",
+                metadata={"topic": topic_val, "answerSource": answer_source}
             )
 
         return result
