@@ -49,6 +49,7 @@ diagrams/
 product-report/
 # Planning specifications and design artifacts
 planning/
+refactor-plan/
 
 # Test artifacts, pseudo attempt dumps, and scratch files
 pseudo_*.json
