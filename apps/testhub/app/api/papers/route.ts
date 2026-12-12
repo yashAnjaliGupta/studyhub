@@ -75,16 +75,11 @@ export async function GET(req: Request) {
     const enrichedFiles = files.map((f) => {
       const match = papersByTitle.get(f.fileName.trim().toLowerCase());
 
-      // Extract specific exam category dynamically from S3 key or folder structure
-      const dirParts = (f.s3Key || '').split('/').filter((p) => !p.includes('.') && !p.includes(':'));
-      const genericWords = new Set(['common', 'papers', 'paper', 'files', 'file', 'uploads', 'upload', 'static', 'media', 'data', 'input', 'pdf']);
-      const meaningful = dirParts.filter((p) => !genericWords.has(p.toLowerCase()) && !/^\d+$/.test(p));
+      // Use the exam column from the File table directly
+      const rawExam = (f.exam || 'Other').trim();
+      const examName = rawExam.replace(/_/g, ' ');
 
-      // The specific exam name from folder (e.g. JEE_Advanced, NEET, UPSC, GATE) or file.exam
-      const specificExam = meaningful.length > 0 ? meaningful[meaningful.length - 1] : (f.exam || 'Exam');
-      const examName = specificExam.replace(/_/g, ' ');
-
-      // Subject from file.subject or folder
+      // Subject from file.subject or examName
       let cleanSubject = cleanSubjectName(f.subject);
       if (!cleanSubject || cleanSubject === 'General') {
         cleanSubject = examName;
@@ -100,7 +95,6 @@ export async function GET(req: Request) {
       const studyhubBaseUrl = (
         process.env.NEXT_PUBLIC_STUDYHUB_URL || 'https://studyhub.yashguptaiiit.in'
       ).replace(/\/+$/, '');
-      const rawExam = f.exam || examName;
       const className = f.className || 'Class X';
       const rawSubject = f.subject || cleanSubject;
       const pdfViewerUrl = `${studyhubBaseUrl}/${encodeURIComponent(rawExam)}/${encodeURIComponent(className)}/${encodeURIComponent(rawSubject)}/${encodeURIComponent(f.fileName)}`;
@@ -110,6 +104,7 @@ export async function GET(req: Request) {
         fileName: f.fileName,
         cleanTitle: f.fileName.replace(/\.pdf$/i, '').replace(/_/g, ' '),
         exam: examName,
+        rawExam,
         className,
         subject: cleanSubject,
         rawSubject,
@@ -138,9 +133,11 @@ export async function GET(req: Request) {
     >();
 
     const distinctClasses = new Set<string>();
+    const distinctExams = new Set<string>();
 
     for (const file of enrichedFiles) {
       distinctClasses.add(file.className);
+      distinctExams.add(file.exam);
 
       if (search) {
         const matchSearch =
@@ -207,6 +204,7 @@ export async function GET(req: Request) {
       totalSubjects: groupedSubjects.length,
       availableYears: allDistinctYears,
       availableClasses: Array.from(distinctClasses).sort(),
+      availableExams: Array.from(distinctExams).sort(),
       subjects: groupedSubjects,
     });
   } catch (err: any) {

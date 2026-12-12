@@ -10,7 +10,6 @@ const mainLinks = [
   { href: '/', label: 'Overview', mobileLabel: 'Home' },
   { href: '/papers', label: 'Question papers', mobileLabel: 'Papers' },
   { href: '/questions', label: 'Questions bank', mobileLabel: 'Questions' },
-  { href: '/feedback', label: 'Feedback', mobileLabel: 'Feedback' },
 ];
 
 const examLinks = [
@@ -191,11 +190,10 @@ export function TestHubLayout({ children }: { children: ReactNode }) {
                   key={link.href}
                   href={link.href}
                   aria-current={active ? 'page' : undefined}
-                  className={`rounded-lg px-1.5 py-2 text-[11px] font-semibold transition sm:px-3 sm:text-sm ${
-                    active
-                      ? 'bg-blue-50 text-[#0875f9]'
-                      : 'text-[#68778b] hover:bg-slate-50 hover:text-[#102a56]'
-                  }`}
+                  className={`rounded-lg px-1.5 py-2 text-[11px] font-semibold transition sm:px-3 sm:text-sm ${active
+                    ? 'bg-blue-50 text-[#0875f9]'
+                    : 'text-[#68778b] hover:bg-slate-50 hover:text-[#102a56]'
+                    }`}
                 >
                   <span className="sm:hidden">{link.mobileLabel}</span>
                   <span className="hidden sm:inline">{link.label}</span>
@@ -205,13 +203,6 @@ export function TestHubLayout({ children }: { children: ReactNode }) {
           </nav>
 
           <div className="flex items-center gap-2">
-            <a
-              href={process.env.NEXT_PUBLIC_STUDYHUB_URL || "https://studyhub.yashguptaiiit.in"}
-              className="hidden lg:inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-semibold text-slate-600 transition hover:bg-slate-50 hover:text-slate-900"
-            >
-              StudyHub Portal ↗
-            </a>
-
             <UserMenu />
           </div>
         </div>
@@ -234,13 +225,12 @@ export function TestHubLayout({ children }: { children: ReactNode }) {
                       <span
                         key={link.label}
                         aria-current={active ? 'step' : undefined}
-                        className={`cursor-default select-none rounded-md px-2.5 py-1.5 text-[11px] font-semibold sm:text-xs ${
-                          active
-                            ? 'bg-white text-[#c66a00] shadow-xs'
-                            : completed
+                        className={`cursor-default select-none rounded-md px-2.5 py-1.5 text-[11px] font-semibold sm:text-xs ${active
+                          ? 'bg-white text-[#c66a00] shadow-xs'
+                          : completed
                             ? 'text-white/95'
                             : 'text-white/60'
-                        }`}
+                          }`}
                       >
                         {link.label}
                       </span>

@@ -10,6 +10,7 @@ interface PaperItem {
   fileName: string;
   cleanTitle: string;
   exam: string;
+  rawExam?: string;
   className: string;
   subject: string;
   rawSubject?: string;
@@ -39,8 +40,6 @@ interface SubjectGroup {
   years: YearGroup[];
 }
 
-type ExamFilterType = 'all' | 'cbse' | 'jee' | 'other';
-
 export default function PapersLibraryPage() {
   const router = useRouter();
   const [subjects, setSubjects] = useState<SubjectGroup[]>([]);
@@ -50,7 +49,7 @@ export default function PapersLibraryPage() {
   const [error, setError] = useState<string | null>(null);
 
   // Filters State
-  const [selectedExamFilter, setSelectedExamFilter] = useState<ExamFilterType>('all');
+  const [selectedExamFilter, setSelectedExamFilter] = useState<string>('all');
   const [selectedClassFilter, setSelectedClassFilter] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState('');
 
@@ -104,29 +103,29 @@ export default function PapersLibraryPage() {
     };
   }, []);
 
-  // Compute paper counts per exam filter
-  const examCounts = useMemo(() => {
-    let cbse = 0;
-    let jee = 0;
-    let other = 0;
+  // Compute paper counts dynamically from the exam column of each paper
+  const examFilters = useMemo(() => {
+    const map = new Map<string, { label: string; count: number }>();
 
     for (const s of subjects) {
       for (const y of s.years) {
         for (const p of y.papers) {
-          const ex = p.exam.toUpperCase();
-          if (ex === 'CBSE') {
-            cbse += 1;
-          } else if (ex.includes('JEE')) {
-            jee += 1;
+          const label = (p.exam || 'Other').trim();
+          const key = label.toLowerCase();
+          const existing = map.get(key);
+          if (existing) {
+            existing.count += 1;
           } else {
-            other += 1;
+            map.set(key, { label, count: 1 });
           }
         }
       }
     }
 
-    return { all: totalPapers, cbse, jee, other };
-  }, [subjects, totalPapers]);
+    return Array.from(map.entries())
+      .map(([key, val]) => ({ key, label: val.label, count: val.count }))
+      .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label));
+  }, [subjects]);
 
   // Filter subjects by exam filter, class filter, and search query
   const filteredSubjects = useMemo(() => {
@@ -136,12 +135,9 @@ export default function PapersLibraryPage() {
         const filteredYears = s.years
           .map((y) => {
             const papersInYear = y.papers.filter((p) => {
-              const ex = p.exam.toUpperCase();
+              const ex = (p.exam || 'Other').trim().toLowerCase();
               const matchExam =
-                selectedExamFilter === 'all' ||
-                (selectedExamFilter === 'cbse' && ex === 'CBSE') ||
-                (selectedExamFilter === 'jee' && ex.includes('JEE')) ||
-                (selectedExamFilter === 'other' && ex !== 'CBSE' && !ex.includes('JEE'));
+                selectedExamFilter === 'all' || ex === selectedExamFilter;
 
               const matchClass =
                 selectedClassFilter === 'all' ||
@@ -254,7 +250,7 @@ export default function PapersLibraryPage() {
 
       {/* Filter and Search Bar */}
       <div className="mb-8 space-y-4 rounded-2xl border border-[#dce4ef] bg-white p-5 shadow-xs">
-        {/* Exam Filter Tabs: CBSE, JEE, Other, All */}
+        {/* Exam Filter Tabs dynamically generated from File.exam */}
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#edf2f7] pb-4">
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-xs font-bold uppercase tracking-wider text-[#68778b] mr-1">
@@ -270,44 +266,23 @@ export default function PapersLibraryPage() {
                   : 'border border-[#dce4ef] bg-[#f8fafc] text-[#4d607b] hover:bg-white hover:text-[#102a56]'
               }`}
             >
-              All Exams ({examCounts.all})
+              All Exams ({totalPapers})
             </button>
 
-            <button
-              type="button"
-              onClick={() => setSelectedExamFilter('cbse')}
-              className={`rounded-xl px-3.5 py-1.5 text-xs font-bold transition ${
-                selectedExamFilter === 'cbse'
-                  ? 'bg-[#0875f9] text-white shadow-xs'
-                  : 'border border-[#dce4ef] bg-[#f8fafc] text-[#4d607b] hover:bg-white hover:text-[#102a56]'
-              }`}
-            >
-              CBSE ({examCounts.cbse})
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setSelectedExamFilter('jee')}
-              className={`rounded-xl px-3.5 py-1.5 text-xs font-bold transition ${
-                selectedExamFilter === 'jee'
-                  ? 'bg-[#0875f9] text-white shadow-xs'
-                  : 'border border-[#dce4ef] bg-[#f8fafc] text-[#4d607b] hover:bg-white hover:text-[#102a56]'
-              }`}
-            >
-              JEE ({examCounts.jee})
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setSelectedExamFilter('other')}
-              className={`rounded-xl px-3.5 py-1.5 text-xs font-bold transition ${
-                selectedExamFilter === 'other'
-                  ? 'bg-[#0875f9] text-white shadow-xs'
-                  : 'border border-[#dce4ef] bg-[#f8fafc] text-[#4d607b] hover:bg-white hover:text-[#102a56]'
-              }`}
-            >
-              Other ({examCounts.other})
-            </button>
+            {examFilters.map((ef) => (
+              <button
+                key={ef.key}
+                type="button"
+                onClick={() => setSelectedExamFilter(ef.key)}
+                className={`rounded-xl px-3.5 py-1.5 text-xs font-bold transition ${
+                  selectedExamFilter === ef.key
+                    ? 'bg-[#0875f9] text-white shadow-xs'
+                    : 'border border-[#dce4ef] bg-[#f8fafc] text-[#4d607b] hover:bg-white hover:text-[#102a56]'
+                }`}
+              >
+                {ef.label} ({ef.count})
+              </button>
+            ))}
           </div>
 
           {/* Group by Class Selector */}
@@ -635,7 +610,7 @@ export default function PapersLibraryPage() {
                         process.env.NEXT_PUBLIC_STUDYHUB_URL || "https://studyhub.yashguptaiiit.in";
                       const pdfViewerUrl =
                         paper.pdfViewerUrl ||
-                        `${studyhubBaseUrl}/${encodeURIComponent(paper.exam)}/${encodeURIComponent(paper.className)}/${encodeURIComponent(paper.rawSubject || paper.subject)}/${encodeURIComponent(paper.fileName)}`;
+                        `${studyhubBaseUrl}/${encodeURIComponent(paper.rawExam || paper.exam)}/${encodeURIComponent(paper.className)}/${encodeURIComponent(paper.rawSubject || paper.subject)}/${encodeURIComponent(paper.fileName)}`;
 
                       return (
                         <div
