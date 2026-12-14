@@ -52,9 +52,11 @@ export interface QuestionItem {
 }
 
 export interface TopicGroup {
+  topicId?: string | null;
   name: string;
   questionCount: number;
-  questions: QuestionItem[];
+  mcq?: number;
+  numerical?: number;
 }
 
 export interface SubjectGroup {
@@ -124,52 +126,23 @@ export default function QuestionsBankPage() {
   useEffect(() => {
     let isCancelled = false;
 
-    async function loadQuestions(attempt = 1) {
+    async function loadSummary(attempt = 1) {
       try {
         setLoading(true);
         setError(null);
-        const res = await fetch('/api/questions?limit=1000');
+        const res = await fetch('/api/questions/summary');
         const data = await res.json();
 
         if (!isCancelled) {
           if (data.success && Array.isArray(data.subjects)) {
-            // Filter out CBSE questions and subjects
-            const cleanedSubjects = data.subjects
-              .filter((s: SubjectGroup) => !s.subject.toUpperCase().includes('CBSE'))
-              .map((s: SubjectGroup) => {
-                const cleanedTopics = s.topics
-                  .map((t: TopicGroup) => ({
-                    ...t,
-                    questions: t.questions.filter((q: QuestionItem) => {
-                      const isCbse =
-                        (q.paper?.examType && q.paper.examType.toUpperCase().includes('CBSE')) ||
-                        (q.paper?.title && q.paper.title.toUpperCase().includes('CBSE')) ||
-                        (q.topic?.subject && q.topic.subject.toUpperCase().includes('CBSE'));
-                      return !isCbse;
-                    }),
-                  }))
-                  .map((t: TopicGroup) => ({ ...t, questionCount: t.questions.length }))
-                  .filter((t: TopicGroup) => t.questionCount > 0);
-
-                return {
-                  ...s,
-                  questionCount: cleanedTopics.reduce((sum: number, t: TopicGroup) => sum + t.questionCount, 0),
-                  topics: cleanedTopics,
-                };
-              })
-              .filter((s: SubjectGroup) => s.questionCount > 0);
-
-            const totalQ = cleanedSubjects.reduce((acc: number, s: SubjectGroup) => acc + s.questionCount, 0);
-            const totalT = cleanedSubjects.reduce((acc: number, s: SubjectGroup) => acc + s.topics.length, 0);
-
-            setSubjects(cleanedSubjects);
-            setTotalQuestions(totalQ);
-            setTotalTopicsCount(totalT);
+            setSubjects(data.subjects);
+            setTotalQuestions(data.totalQuestions || 0);
+            setTotalTopicsCount(data.totalTopics || 0);
             setLoading(false);
           } else if (attempt < 3) {
             // Neon database wake-up retry
             setTimeout(() => {
-              if (!isCancelled) loadQuestions(attempt + 1);
+              if (!isCancelled) loadSummary(attempt + 1);
             }, 1200);
           } else {
             setError(data.error || 'Failed to load questions from database.');
@@ -180,7 +153,7 @@ export default function QuestionsBankPage() {
         if (!isCancelled) {
           if (attempt < 3) {
             setTimeout(() => {
-              if (!isCancelled) loadQuestions(attempt + 1);
+              if (!isCancelled) loadSummary(attempt + 1);
             }, 1200);
           } else {
             setError(err?.message || 'Error connecting to question bank service.');
@@ -190,7 +163,7 @@ export default function QuestionsBankPage() {
       }
     }
 
-    loadQuestions();
+    loadSummary();
     return () => {
       isCancelled = true;
     };

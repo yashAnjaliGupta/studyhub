@@ -50,7 +50,8 @@ product-report/
 # Planning specifications and design artifacts
 planning/
 refactor-plan/
-
+services/pdf-parser/eval
+services/pdf-parser/.figure-review-cache
 # Test artifacts, pseudo attempt dumps, and scratch files
 pseudo_*.json
 *pseudo*

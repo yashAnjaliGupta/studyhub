@@ -1,9 +1,10 @@
 'use client';
 
-import React, { useEffect, useState, useMemo } from 'react';
+import React, { useEffect, useState, useMemo, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import { PageContainer, PageHeading } from '../../components/ui';
 import { TestHubLoader } from '../../components/testhub-loader';
+import { Pagination } from '../../components/pagination';
 
 interface PaperItem {
   id: number;
@@ -25,24 +26,38 @@ interface PaperItem {
   pdfViewerUrl?: string;
 }
 
-interface YearGroup {
+interface YearCount {
   year: number;
   paperCount: number;
-  papers: PaperItem[];
 }
 
-interface SubjectGroup {
+interface PaperBucket {
+  exam: string;
+  className: string;
+  year: number;
+  count: number;
+}
+
+interface SubjectSummary {
   subject: string;
   exams: string[];
   classes: string[];
   totalPapers: number;
+  extractedPapers?: number;
   availableYearsCount: number;
-  years: YearGroup[];
+  years: YearCount[];
+  buckets: PaperBucket[];
+}
+
+interface ModalPageData {
+  items: PaperItem[];
+  total: number;
+  totalPages: number;
 }
 
 export default function PapersLibraryPage() {
   const router = useRouter();
-  const [subjects, setSubjects] = useState<SubjectGroup[]>([]);
+  const [subjects, setSubjects] = useState<SubjectSummary[]>([]);
   const [totalPapers, setTotalPapers] = useState(0);
   const [availableClasses, setAvailableClasses] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
@@ -53,19 +68,26 @@ export default function PapersLibraryPage() {
   const [selectedClassFilter, setSelectedClassFilter] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState('');
 
-  // Modal State: Selected Subject, Selected Year ('all' or number), and Selected Class inside modal
-  const [selectedSubject, setSelectedSubject] = useState<SubjectGroup | null>(null);
+  // Modal State: Selected Subject, Selected Year ('all' or number), Selected Class, and Page
+  const [selectedSubject, setSelectedSubject] = useState<SubjectSummary | null>(null);
   const [modalYear, setModalYear] = useState<number | 'all'>('all');
   const [modalClass, setModalClass] = useState<string>('all');
+  const [modalPage, setModalPage] = useState<number>(1);
+  const [modalItems, setModalItems] = useState<PaperItem[]>([]);
+  const [modalTotal, setModalTotal] = useState<number>(0);
+  const [modalTotalPages, setModalTotalPages] = useState<number>(1);
+  const [modalLoading, setModalLoading] = useState<boolean>(false);
+  const [modalError, setModalError] = useState<string | null>(null);
+  const modalCacheRef = useRef<Map<string, ModalPageData>>(new Map());
 
   useEffect(() => {
     let isCancelled = false;
 
-    async function fetchGroupedPapers(attempt = 1) {
+    async function fetchSummary(attempt = 1) {
       try {
         setLoading(true);
         setError(null);
-        const res = await fetch('/api/papers');
+        const res = await fetch('/api/papers/summary');
         const data = await res.json();
 
         if (!isCancelled) {
@@ -76,7 +98,7 @@ export default function PapersLibraryPage() {
             setLoading(false);
           } else if (attempt < 3) {
             setTimeout(() => {
-              if (!isCancelled) fetchGroupedPapers(attempt + 1);
+              if (!isCancelled) fetchSummary(attempt + 1);
             }, 1200);
           } else {
             setError(data.error || 'Failed to load papers from database.');
@@ -87,7 +109,7 @@ export default function PapersLibraryPage() {
         if (!isCancelled) {
           if (attempt < 3) {
             setTimeout(() => {
-              if (!isCancelled) fetchGroupedPapers(attempt + 1);
+              if (!isCancelled) fetchSummary(attempt + 1);
             }, 1200);
           } else {
             setError(err?.message || 'Error connecting to paper library service.');
@@ -97,27 +119,25 @@ export default function PapersLibraryPage() {
       }
     }
 
-    fetchGroupedPapers();
+    fetchSummary();
     return () => {
       isCancelled = true;
     };
   }, []);
 
-  // Compute paper counts dynamically from the exam column of each paper
+  // Compute paper counts dynamically from summary buckets
   const examFilters = useMemo(() => {
     const map = new Map<string, { label: string; count: number }>();
 
     for (const s of subjects) {
-      for (const y of s.years) {
-        for (const p of y.papers) {
-          const label = (p.exam || 'Other').trim();
-          const key = label.toLowerCase();
-          const existing = map.get(key);
-          if (existing) {
-            existing.count += 1;
-          } else {
-            map.set(key, { label, count: 1 });
-          }
+      for (const b of s.buckets || []) {
+        const label = (b.exam || 'Other').trim();
+        const key = label.toLowerCase();
+        const existing = map.get(key);
+        if (existing) {
+          existing.count += b.count;
+        } else {
+          map.set(key, { label, count: b.count });
         }
       }
     }
@@ -127,37 +147,40 @@ export default function PapersLibraryPage() {
       .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label));
   }, [subjects]);
 
-  // Filter subjects by exam filter, class filter, and search query
+  // Filter subjects by exam filter, class filter, and search query using buckets
   const filteredSubjects = useMemo(() => {
     return subjects
       .map((s) => {
-        // Filter papers by exam and class within each year
-        const filteredYears = s.years
-          .map((y) => {
-            const papersInYear = y.papers.filter((p) => {
-              const ex = (p.exam || 'Other').trim().toLowerCase();
-              const matchExam =
-                selectedExamFilter === 'all' || ex === selectedExamFilter;
+        const matchingBuckets = (s.buckets || []).filter((b) => {
+          const ex = (b.exam || 'Other').trim().toLowerCase();
+          const matchExam =
+            selectedExamFilter === 'all' || ex === selectedExamFilter;
+          const matchClass =
+            selectedClassFilter === 'all' ||
+            b.className.toLowerCase() === selectedClassFilter.toLowerCase();
+          return matchExam && matchClass;
+        });
 
-              const matchClass =
-                selectedClassFilter === 'all' ||
-                p.className.toLowerCase() === selectedClassFilter.toLowerCase();
+        const yearCounts = new Map<number, number>();
+        const examsSet = new Set<string>();
+        const classesSet = new Set<string>();
+        let totalFiltered = 0;
 
-              return matchExam && matchClass;
-            });
+        for (const b of matchingBuckets) {
+          totalFiltered += b.count;
+          yearCounts.set(b.year, (yearCounts.get(b.year) ?? 0) + b.count);
+          examsSet.add(b.exam);
+          classesSet.add(b.className);
+        }
 
-            return {
-              ...y,
-              paperCount: papersInYear.length,
-              papers: papersInYear,
-            };
-          })
-          .filter((y) => y.paperCount > 0);
-
-        const totalFiltered = filteredYears.reduce((sum, y) => sum + y.paperCount, 0);
+        const filteredYears = Array.from(yearCounts.entries())
+          .map(([year, paperCount]) => ({ year, paperCount }))
+          .sort((a, b) => b.year - a.year);
 
         return {
           ...s,
+          exams: Array.from(examsSet).sort(),
+          classes: Array.from(classesSet).sort(),
           totalPapers: totalFiltered,
           availableYearsCount: filteredYears.length,
           years: filteredYears,
@@ -168,30 +191,31 @@ export default function PapersLibraryPage() {
         if (!searchQuery.trim()) return true;
 
         const term = searchQuery.toLowerCase();
-        const matchSubject = s.subject.toLowerCase().includes(term);
-        const matchPapers = s.years.some((y) =>
-          y.papers.some(
-            (p) =>
-              p.cleanTitle.toLowerCase().includes(term) ||
-              p.fileName.toLowerCase().includes(term) ||
-              p.className.toLowerCase().includes(term)
-          )
+        return (
+          s.subject.toLowerCase().includes(term) ||
+          s.exams.some((ex) => ex.toLowerCase().includes(term)) ||
+          s.classes.some((c) => c.toLowerCase().includes(term))
         );
-        return matchSubject || matchPapers;
       });
   }, [subjects, selectedExamFilter, selectedClassFilter, searchQuery]);
 
   // Open Subject Modal
-  const handleOpenSubjectModal = (subj: SubjectGroup) => {
+  const handleOpenSubjectModal = (subj: SubjectSummary) => {
     setSelectedSubject(subj);
     setModalYear('all');
     setModalClass(selectedClassFilter !== 'all' ? selectedClassFilter : 'all');
+    setModalPage(1);
   };
 
   const handleCloseModal = () => {
     setSelectedSubject(null);
     setModalYear('all');
     setModalClass('all');
+    setModalPage(1);
+    setModalItems([]);
+    setModalTotal(0);
+    setModalTotalPages(1);
+    setModalError(null);
   };
 
   // Close modal on Escape key
@@ -205,24 +229,73 @@ export default function PapersLibraryPage() {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, []);
 
-  // Filtered papers inside the pop-up modal
-  const activePapersInModal = useMemo(() => {
-    if (!selectedSubject) return [];
+  // Fetch paginated papers for the open modal
+  useEffect(() => {
+    if (!selectedSubject) return;
+    let isCancelled = false;
 
-    let pool: PaperItem[] = [];
-    if (modalYear === 'all') {
-      pool = selectedSubject.years.flatMap((y) => y.papers);
-    } else {
-      const yearData = selectedSubject.years.find((y) => y.year === modalYear);
-      pool = yearData ? yearData.papers : [];
+    const params = new URLSearchParams();
+    params.set('subject', selectedSubject.subject);
+    params.set('page', String(modalPage));
+    params.set('pageSize', '20');
+    if (modalYear !== 'all') {
+      params.set('year', String(modalYear));
     }
-
     if (modalClass !== 'all') {
-      pool = pool.filter((p) => p.className.toLowerCase() === modalClass.toLowerCase());
+      params.set('className', modalClass);
+    }
+    if (selectedExamFilter !== 'all') {
+      const matchedExam = examFilters.find((e) => e.key === selectedExamFilter);
+      params.set('exam', matchedExam ? matchedExam.label : selectedExamFilter);
     }
 
-    return pool;
-  }, [selectedSubject, modalYear, modalClass]);
+    const queryKey = params.toString();
+    const cached = modalCacheRef.current.get(queryKey);
+    if (cached) {
+      setModalItems(cached.items);
+      setModalTotal(cached.total);
+      setModalTotalPages(cached.totalPages);
+      setModalLoading(false);
+      setModalError(null);
+      return;
+    }
+
+    async function loadModalPage() {
+      try {
+        setModalLoading(true);
+        setModalError(null);
+        const res = await fetch(`/api/papers?${queryKey}`);
+        const data = await res.json();
+        if (isCancelled) return;
+        if (data.success && Array.isArray(data.items)) {
+          const entry: ModalPageData = {
+            items: data.items,
+            total: data.total ?? data.items.length,
+            totalPages: data.totalPages ?? 1,
+          };
+          modalCacheRef.current.set(queryKey, entry);
+          setModalItems(entry.items);
+          setModalTotal(entry.total);
+          setModalTotalPages(entry.totalPages);
+        } else {
+          setModalError(data.error || 'Failed to load papers.');
+        }
+      } catch (err: any) {
+        if (!isCancelled) {
+          setModalError(err?.message || 'Error loading papers.');
+        }
+      } finally {
+        if (!isCancelled) {
+          setModalLoading(false);
+        }
+      }
+    }
+
+    loadModalPage();
+    return () => {
+      isCancelled = true;
+    };
+  }, [selectedSubject, modalYear, modalClass, modalPage, selectedExamFilter, examFilters]);
 
   // Subject icon color helper
   const getSubjectColor = (subjectName: string) => {
@@ -502,7 +575,10 @@ export default function PapersLibraryPage() {
                   <div className="flex flex-wrap gap-2">
                     <button
                       type="button"
-                      onClick={() => setModalClass('all')}
+                      onClick={() => {
+                        setModalClass('all');
+                        setModalPage(1);
+                      }}
                       className={`rounded-lg px-3.5 py-1.5 text-xs font-bold transition ${
                         modalClass === 'all'
                           ? 'bg-[#102a56] text-white shadow-xs'
@@ -515,7 +591,10 @@ export default function PapersLibraryPage() {
                       <button
                         key={cls}
                         type="button"
-                        onClick={() => setModalClass(cls)}
+                        onClick={() => {
+                          setModalClass(cls);
+                          setModalPage(1);
+                        }}
                         className={`rounded-lg px-3.5 py-1.5 text-xs font-bold transition ${
                           modalClass === cls
                             ? 'bg-[#102a56] text-white shadow-xs'
@@ -538,7 +617,10 @@ export default function PapersLibraryPage() {
                   {/* All Years Button */}
                   <button
                     type="button"
-                    onClick={() => setModalYear('all')}
+                    onClick={() => {
+                      setModalYear('all');
+                      setModalPage(1);
+                    }}
                     className={`flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-bold transition ${
                       modalYear === 'all'
                         ? 'bg-[#0875f9] text-white shadow-sm ring-2 ring-blue-200'
@@ -563,7 +645,10 @@ export default function PapersLibraryPage() {
                       <button
                         key={yearGroup.year}
                         type="button"
-                        onClick={() => setModalYear(yearGroup.year)}
+                        onClick={() => {
+                          setModalYear(yearGroup.year);
+                          setModalPage(1);
+                        }}
                         className={`flex items-center gap-2 rounded-xl px-3.5 py-2 text-xs font-bold transition ${
                           isSelected
                             ? 'bg-[#0875f9] text-white shadow-sm ring-2 ring-blue-200'
@@ -589,88 +674,111 @@ export default function PapersLibraryPage() {
                 <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
                   <h3 className="text-sm font-bold text-[#102a56]">
                     {modalYear === 'all'
-                      ? `All Question Papers (${activePapersInModal.length})`
-                      : `Question Papers for Year ${modalYear} (${activePapersInModal.length})`}
+                      ? `All Question Papers (${modalTotal})`
+                      : `Question Papers for Year ${modalYear} (${modalTotal})`}
                   </h3>
                   <span className="text-[11px] text-[#68778b]">
                     CBSE papers are viewable in the official StudyHub PDF viewer.
                   </span>
                 </div>
 
-                {activePapersInModal.length === 0 ? (
+                {modalLoading ? (
+                  <div className="flex min-h-[160px] items-center justify-center rounded-xl border border-slate-100 bg-[#f8fafc] p-6">
+                    <TestHubLoader size={28} text="Loading papers..." />
+                  </div>
+                ) : modalError ? (
+                  <div className="rounded-xl border border-red-200 bg-red-50 p-6 text-center text-xs font-semibold text-red-600">
+                    {modalError}
+                  </div>
+                ) : modalItems.length === 0 ? (
                   <div className="rounded-xl border border-dashed border-slate-200 p-8 text-center text-xs text-slate-500">
                     No papers found matching this class and year combination.
                   </div>
                 ) : (
-                  <div className="grid gap-3.5 sm:grid-cols-2">
-                    {activePapersInModal.map((paper) => {
-                      const isCbse = paper.exam.toUpperCase() === 'CBSE';
-                      const configUrl = `/exam/${encodeURIComponent(paper.id)}/configure`;
-                      const studyhubBaseUrl =
-                        process.env.NEXT_PUBLIC_STUDYHUB_URL || "https://studyhub.yashguptaiiit.in";
-                      const pdfViewerUrl =
-                        paper.pdfViewerUrl ||
-                        `${studyhubBaseUrl}/${encodeURIComponent(paper.rawExam || paper.exam)}/${encodeURIComponent(paper.className)}/${encodeURIComponent(paper.rawSubject || paper.subject)}/${encodeURIComponent(paper.fileName)}`;
+                  <div className="space-y-4">
+                    <div className="grid gap-3.5 sm:grid-cols-2">
+                      {modalItems.map((paper) => {
+                        const isCbse = paper.exam.toUpperCase() === 'CBSE';
+                        const configUrl = `/exam/${encodeURIComponent(paper.id)}/configure`;
+                        const studyhubBaseUrl =
+                          process.env.NEXT_PUBLIC_STUDYHUB_URL || "https://studyhub.yashguptaiiit.in";
+                        const pdfViewerUrl =
+                          paper.pdfViewerUrl ||
+                          `${studyhubBaseUrl}/${encodeURIComponent(paper.rawExam || paper.exam)}/${encodeURIComponent(paper.className)}/${encodeURIComponent(paper.rawSubject || paper.subject)}/${encodeURIComponent(paper.fileName)}`;
 
-                      return (
-                        <div
-                          key={paper.id}
-                          className="group flex flex-col justify-between rounded-xl border border-[#dce4ef] bg-white p-4 transition hover:border-[#0875f9] hover:shadow-xs"
-                        >
-                          <div>
-                            {/* Tags */}
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="rounded-md bg-blue-50 px-2 py-0.5 text-[10px] font-bold text-[#0875f9]">
-                                {paper.exam} • {paper.className === 'common' ? 'JEE' : paper.className}
-                              </span>
-                              <span className="text-[11px] font-bold text-slate-500">
-                                Year {paper.year}
-                              </span>
+                        return (
+                          <div
+                            key={paper.id}
+                            className="group flex flex-col justify-between rounded-xl border border-[#dce4ef] bg-white p-4 transition hover:border-[#0875f9] hover:shadow-xs"
+                          >
+                            <div>
+                              {/* Tags */}
+                              <div className="flex items-center justify-between gap-2">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span className="rounded-md bg-blue-50 px-2 py-0.5 text-[10px] font-bold text-[#0875f9]">
+                                    {paper.exam} • {paper.className === 'common' ? 'JEE' : paper.className}
+                                  </span>
+                                  {paper.isExtracted && (
+                                    <span className="rounded-md bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-700">
+                                      Extracted • {paper.questionCount} Qs
+                                    </span>
+                                  )}
+                                </div>
+                                <span className="text-[11px] font-bold text-slate-500">
+                                  Year {paper.year}
+                                </span>
+                              </div>
+
+                              {/* Title */}
+                              <h4 className="mt-2 text-xs font-bold text-[#102a56] line-clamp-2 leading-snug">
+                                {paper.cleanTitle}
+                              </h4>
+                              <p className="mt-1 text-[11px] text-slate-400 truncate">
+                                ID: {paper.id} • {paper.fileName}
+                              </p>
                             </div>
 
-                            {/* Title */}
-                            <h4 className="mt-2 text-xs font-bold text-[#102a56] line-clamp-2 leading-snug">
-                              {paper.cleanTitle}
-                            </h4>
-                            <p className="mt-1 text-[11px] text-slate-400 truncate">
-                              ID: {paper.id} • {paper.fileName}
-                            </p>
-                          </div>
-
-                          {/* Action Buttons: View PDF (StudyHub) & Configure (disabled for CBSE) */}
-                          <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3 text-[11px]">
-                            {/* View Button -> redirects to StudyHub PDF viewer */}
-                            <a
-                              href={pdfViewerUrl}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="inline-flex items-center gap-1.5 rounded-lg bg-[#0875f9] px-3.5 py-1.5 text-xs font-bold text-white shadow-xs transition hover:bg-blue-700"
-                              title="Open this paper in StudyHub official PDF Reader"
-                            >
-                              <svg className="size-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2">
-                                <path strokeLinecap="round" strokeLinejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
-                                <path strokeLinecap="round" strokeLinejoin="round" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" />
-                              </svg>
-                              View PDF ↗
-                            </a>
-
-                            {/* Configure Button: only shown for active exams like JEE */}
-                            {!isCbse && (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  handleCloseModal();
-                                  router.push(configUrl);
-                                }}
-                                className="inline-flex items-center gap-1 rounded-lg bg-[#102a56] px-3.5 py-1.5 text-xs font-bold text-white shadow-xs transition hover:bg-slate-800"
+                            {/* Action Buttons: View PDF (StudyHub) & Configure (disabled for CBSE) */}
+                            <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3 text-[11px]">
+                              {/* View Button -> redirects to StudyHub PDF viewer */}
+                              <a
+                                href={pdfViewerUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1.5 rounded-lg bg-[#0875f9] px-3.5 py-1.5 text-xs font-bold text-white shadow-xs transition hover:bg-blue-700"
+                                title="Open this paper in StudyHub official PDF Reader"
                               >
-                                Configure Test →
-                              </button>
-                            )}
+                                <svg className="size-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2">
+                                  <path strokeLinecap="round" strokeLinejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
+                                  <path strokeLinecap="round" strokeLinejoin="round" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" />
+                                </svg>
+                                View PDF ↗
+                              </a>
+
+                              {/* Configure Button: only shown for active exams like JEE */}
+                              {!isCbse && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    handleCloseModal();
+                                    router.push(configUrl);
+                                  }}
+                                  className="inline-flex items-center gap-1 rounded-lg bg-[#102a56] px-3.5 py-1.5 text-xs font-bold text-white shadow-xs transition hover:bg-slate-800"
+                                >
+                                  Configure Test →
+                                </button>
+                              )}
+                            </div>
                           </div>
-                        </div>
-                      );
-                    })}
+                        );
+                      })}
+                    </div>
+
+                    <Pagination
+                      page={modalPage}
+                      totalPages={modalTotalPages}
+                      onPage={setModalPage}
+                    />
                   </div>
                 )}
               </div>

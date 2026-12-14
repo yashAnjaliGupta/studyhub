@@ -8,6 +8,7 @@ import {
 import { parsePdfWithService } from './pdf-parser-client';
 import { enrichPaperSolutionsInBackground } from './solution-generator';
 import { normalizeTopic } from '@repo/exam-core';
+import { invalidateSummaries } from './cache';
 
 export interface ProcessedQuestionOption {
   id?: string;
@@ -1160,6 +1161,8 @@ async function runExtractAndPopulatePaper(
     },
   });
 
+  await invalidateSummaries();
+
   // Synthesize exam instructions
   try {
     const instructionsData = await generateCustomInstructions({
@@ -1179,6 +1182,7 @@ async function runExtractAndPopulatePaper(
         JSON.stringify(instructionsData),
         savedPaper.id
       );
+      await invalidateSummaries();
     }
   } catch (insErr) {
     console.warn('[PaperService] Instruction generation note:', insErr);

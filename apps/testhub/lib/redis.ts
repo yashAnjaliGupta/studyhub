@@ -55,8 +55,13 @@ export const redis = {
     // 1. Try Upstash / REST if configured
     if (process.env.UPSTASH_REDIS_REST_URL && process.env.UPSTASH_REDIS_REST_TOKEN) {
       try {
-        const res = await fetch(`${process.env.UPSTASH_REDIS_REST_URL}/set/${encodeURIComponent(key)}/${encodeURIComponent(value)}?ex=${ttl}`, {
-          headers: { Authorization: `Bearer ${process.env.UPSTASH_REDIS_REST_TOKEN}` },
+        const res = await fetch(process.env.UPSTASH_REDIS_REST_URL, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${process.env.UPSTASH_REDIS_REST_TOKEN}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify(['SET', key, value, 'EX', ttl]),
           cache: 'no-store'
         });
         if (res.ok) return 'OK';
@@ -71,24 +76,33 @@ export const redis = {
   },
 
   /**
-   * Delete key
+   * Delete one or more keys
    */
-  async del(key: string): Promise<number> {
+  async del(...keys: string[]): Promise<number> {
+    if (keys.length === 0) return 0;
+
     if (process.env.UPSTASH_REDIS_REST_URL && process.env.UPSTASH_REDIS_REST_TOKEN) {
       try {
-        const res = await fetch(`${process.env.UPSTASH_REDIS_REST_URL}/del/${encodeURIComponent(key)}`, {
-          headers: { Authorization: `Bearer ${process.env.UPSTASH_REDIS_REST_TOKEN}` },
+        const res = await fetch(process.env.UPSTASH_REDIS_REST_URL, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${process.env.UPSTASH_REDIS_REST_TOKEN}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify(['DEL', ...keys]),
           cache: 'no-store'
         });
         if (res.ok) {
           const data = await res.json();
-          return data.result ?? 1;
+          return data.result ?? keys.length;
         }
       } catch {}
     }
-    const existed = memoryStore.has(key);
-    memoryStore.delete(key);
-    return existed ? 1 : 0;
+    let deleted = 0;
+    for (const key of keys) {
+      if (memoryStore.delete(key)) deleted++;
+    }
+    return deleted;
   }
 };
 

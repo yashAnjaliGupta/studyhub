@@ -1,181 +1,148 @@
 import { NextResponse } from 'next/server';
-import { prisma } from '@repo/db/client';
+import { prisma, Prisma } from '@repo/db/client';
+import { parsePageParams, pageMeta } from '../../../lib/pagination';
+import {
+  questionsListWhere,
+  resolveAcademicSubject,
+} from '../../../lib/questions-query';
 
 export const dynamic = 'force-dynamic';
 
 export async function GET(req: Request) {
   try {
     const { searchParams } = new URL(req.url);
-    const subjectParam = searchParams.get('subject');
-    const topicParam = searchParams.get('topic');
-    const searchParam = searchParams.get('q')?.toLowerCase();
+    const { page, pageSize, skip } = parsePageParams(searchParams);
 
-    // Determine query limit: when querying a specific topic, ensure limit is high enough (1000) to fetch all questions for that topic
-    const limit = topicParam && topicParam !== 'all'
-      ? 1000
-      : Math.min(1000, Math.max(10, parseInt(searchParams.get('limit') || '500', 10)));
+    const subjectParam = searchParams.get('subject')?.trim() || '';
+    const topicParam = searchParams.get('topic')?.trim() || '';
+    const topicIdParam = searchParams.get('topicId')?.trim() || '';
+    const rawType = searchParams.get('type')?.trim().toLowerCase();
+    const typeFilter: 'mcq' | 'numerical' | undefined =
+      rawType === 'mcq' || rawType === 'numerical' ? rawType : undefined;
+    const q = searchParams.get('q')?.trim() || undefined;
 
-    // Base conditions excluding CBSE
-    const andConditions: any[] = [
-      {
-        paper: {
-          NOT: {
-            OR: [
-              { examType: { contains: 'CBSE', mode: 'insensitive' } },
-              { title: { contains: 'CBSE', mode: 'insensitive' } },
-            ],
-          },
+    let resolvedTopic: { id: string | null; name: string; subject: string } | null = null;
+
+    if (topicIdParam) {
+      const found = await prisma.topic.findUnique({
+        where: { id: topicIdParam },
+        select: { id: true, name: true, subject: true },
+      });
+      if (found) {
+        resolvedTopic = found;
+      }
+    } else if (topicParam) {
+      const found = await prisma.topic.findFirst({
+        where: {
+          name: { equals: topicParam, mode: 'insensitive' },
+          ...(subjectParam
+            ? { subject: { equals: subjectParam, mode: 'insensitive' } }
+            : {}),
         },
-      },
-      {
-        NOT: {
-          OR: [
-            { subject: { contains: 'CBSE', mode: 'insensitive' } },
-          ],
-        },
-      },
-    ];
+        select: { id: true, name: true, subject: true },
+      });
+      if (found) {
+        resolvedTopic = found;
+      } else if (topicParam.toLowerCase() === 'general concepts') {
+        resolvedTopic = {
+          id: null,
+          name: 'General Concepts',
+          subject: subjectParam || 'Mathematics',
+        };
+      }
+    }
 
-    // Filter by topic directly in DB query if provided
-    if (topicParam && topicParam !== 'all') {
-      const trimmedTopic = topicParam.trim();
-      andConditions.push({
+    if (!resolvedTopic) {
+      return NextResponse.json({
+        success: true,
         topic: {
-          OR: [
-            { name: { equals: trimmedTopic, mode: 'insensitive' } },
-            { name: { contains: trimmedTopic, mode: 'insensitive' } },
-          ],
+          id: null,
+          name: topicParam || 'Unknown',
+          subject: subjectParam,
         },
+        counts: { all: 0, mcq: 0, numerical: 0 },
+        items: [],
+        ...pageMeta(0, page, pageSize),
       });
     }
 
-    // Filter by subject directly in DB query if provided
-    if (subjectParam && subjectParam !== 'all') {
-      const trimmedSubj = subjectParam.trim();
-      andConditions.push({
-        OR: [
-          { subject: { contains: trimmedSubj, mode: 'insensitive' } },
-          { topic: { subject: { contains: trimmedSubj, mode: 'insensitive' } } },
-          { paper: { subject: { contains: trimmedSubj, mode: 'insensitive' } } },
-        ],
-      });
-    }
+    const whereAll = questionsListWhere({
+      topicId: resolvedTopic.id,
+      subject: resolvedTopic.subject,
+      q,
+    }) as Prisma.QuestionWhereInput;
 
-    // Filter by search query directly in DB query if provided
-    if (searchParam) {
-      andConditions.push({
-        OR: [
-          { text: { contains: searchParam, mode: 'insensitive' } },
-          { topic: { name: { contains: searchParam, mode: 'insensitive' } } },
-        ],
-      });
-    }
+    const whereMcq = questionsListWhere({
+      topicId: resolvedTopic.id,
+      subject: resolvedTopic.subject,
+      type: 'mcq',
+      q,
+    }) as Prisma.QuestionWhereInput;
 
-    // Query questions with options, topic, and paper (excluding CBSE)
-    const questions = await prisma.question.findMany({
-      where: {
-        AND: andConditions,
-      },
-      include: {
-        topic: true,
-        paper: {
-          select: {
-            id: true,
-            title: true,
-            examType: true,
-            year: true,
-            subject: true,
+    const whereNumerical = questionsListWhere({
+      topicId: resolvedTopic.id,
+      subject: resolvedTopic.subject,
+      type: 'numerical',
+      q,
+    }) as Prisma.QuestionWhereInput;
+
+    const wherePage =
+      typeFilter === 'mcq'
+        ? whereMcq
+        : typeFilter === 'numerical'
+        ? whereNumerical
+        : whereAll;
+
+    const [allCount, mcqCount, numericalCount, rows] = await prisma.$transaction([
+      prisma.question.count({ where: whereAll }),
+      prisma.question.count({ where: whereMcq }),
+      prisma.question.count({ where: whereNumerical }),
+      prisma.question.findMany({
+        where: wherePage,
+        include: {
+          topic: true,
+          paper: {
+            select: {
+              id: true,
+              title: true,
+              examType: true,
+              year: true,
+              subject: true,
+            },
           },
         },
-      },
-      orderBy: [
-        { paperId: 'asc' },
-        { sequenceNum: 'asc' },
-      ],
-      take: limit,
-    });
+        orderBy: [
+          { paper: { year: 'desc' } },
+          { paperId: 'asc' },
+          { sequenceNum: 'asc' },
+        ],
+        skip,
+        take: pageSize,
+      }),
+    ]);
 
-    // Subject Normalizer & Classifier
-    function getAcademicSubject(q: any): string {
-      if (q.subject && q.subject.trim()) {
-        const s = q.subject.trim();
-        if (!['JEE Main', 'JEE Advanced', 'NEET', 'CBSE'].includes(s)) return s;
-      }
-      if (q.topic?.subject && q.topic.subject.trim()) {
-        const s = q.topic.subject.trim();
-        if (!['JEE Main', 'JEE Advanced', 'NEET', 'CBSE'].includes(s)) return s;
-      }
-      if (q.paper?.subject && q.paper.subject.trim()) {
-        const s = q.paper.subject.trim();
-        if (!['JEE Main', 'JEE Advanced', 'NEET', 'CBSE'].includes(s)) return s;
-      }
-      return 'Mathematics';
-    }
-
-    // Grouping: Subject -> Topic -> Questions
-    const subjectMap = new Map<string, Map<string, any[]>>();
-    const flatQuestions: any[] = [];
-
-    for (const q of questions) {
-      // Exclude CBSE questions
-      const isCbse =
-        (q.paper?.examType && q.paper.examType.toUpperCase().includes('CBSE')) ||
-        (q.paper?.title && q.paper.title.toUpperCase().includes('CBSE')) ||
-        (q.subject && q.subject.toUpperCase().includes('CBSE')) ||
-        (q.topic?.subject && q.topic.subject.toUpperCase().includes('CBSE'));
-
-      if (isCbse) {
-        continue;
-      }
-
-      const subject = getAcademicSubject(q);
-      const topicName = q.topic?.name || 'General Concepts';
-
-      // Memory filtering if specific filters are requested
-      if (subjectParam && subjectParam !== 'all') {
-        const matchSubj =
-          subject.toLowerCase() === subjectParam.toLowerCase() ||
-          (q.topic?.subject && q.topic.subject.toLowerCase() === subjectParam.toLowerCase()) ||
-          (q.paper?.subject && q.paper.subject.toLowerCase().includes(subjectParam.toLowerCase()));
-        if (!matchSubj) continue;
-      }
-      if (topicParam && topicParam !== 'all') {
-        const matchTopic =
-          topicName.toLowerCase() === topicParam.toLowerCase() ||
-          topicName.toLowerCase().includes(topicParam.toLowerCase()) ||
-          topicParam.toLowerCase().includes(topicName.toLowerCase());
-        if (!matchTopic) continue;
-      }
-      if (searchParam) {
-        const matchText = (q.text || '').toLowerCase().includes(searchParam);
-        const matchTopic = topicName.toLowerCase().includes(searchParam);
-        const matchSubject = subject.toLowerCase().includes(searchParam);
-        if (!matchText && !matchTopic && !matchSubject) continue;
-      }
-
-      if (!subjectMap.has(subject)) {
-        subjectMap.set(subject, new Map<string, any[]>());
-      }
-      const topicMap = subjectMap.get(subject)!;
-      if (!topicMap.has(topicName)) {
-        topicMap.set(topicName, []);
-      }
-
-      const formattedQ = {
-        id: q.id,
-        sequenceNum: q.sequenceNum,
-        text: q.text,
-        type: q.type,
-        marks: q.marks,
-        negativeMarks: q.negativeMarks,
-        imageUrl: q.imageUrl,
-        diagramSvg: q.diagramSvg,
-        pageNumber: q.pageNumber,
-        solutionText: q.solutionText || null,
-        solutionSvg: q.solutionSvg || null,
-        correctOptionIds: q.correctOptionIds || [],
-        numericalAnswer: q.numericalAnswer || null,
-        options: (Array.isArray(q.options) ? (q.options as any[]) : []).map((opt) => ({
+    const items = rows.map((row) => {
+      const academicSubject = resolveAcademicSubject(
+        row.subject,
+        row.topic?.subject,
+        row.paper?.subject
+      );
+      const topicName = row.topic?.name || 'General Concepts';
+      return {
+        id: row.id,
+        sequenceNum: row.sequenceNum,
+        text: row.text,
+        type: row.type,
+        marks: row.marks,
+        negativeMarks: row.negativeMarks,
+        imageUrl: row.imageUrl,
+        diagramSvg: row.diagramSvg,
+        pageNumber: row.pageNumber,
+        solutionText: row.solutionText || null,
+        solutionSvg: row.solutionSvg || null,
+        correctOptionIds: row.correctOptionIds || [],
+        numericalAnswer: row.numericalAnswer || null,
+        options: (Array.isArray(row.options) ? (row.options as any[]) : []).map((opt) => ({
           id: opt.id,
           text: opt.text,
           imageUrl: opt.imageUrl,
@@ -183,70 +150,44 @@ export async function GET(req: Request) {
           sequenceNum: opt.sequenceNum,
         })),
         topic: {
-          id: q.topic?.id,
+          id: row.topic?.id ?? null,
           name: topicName,
-          subject: q.topic?.subject || subject,
+          subject: row.topic?.subject || academicSubject,
         },
-        paper: q.paper ? {
-          id: q.paper.id,
-          title: q.paper.title,
-          examType: q.paper.examType,
-          year: q.paper.year,
-          subject: q.paper.subject,
-        } : null,
+        paper: row.paper
+          ? {
+              id: row.paper.id,
+              title: row.paper.title,
+              examType: row.paper.examType,
+              year: row.paper.year,
+              subject: row.paper.subject,
+            }
+          : null,
       };
-
-      topicMap.get(topicName)!.push(formattedQ);
-      flatQuestions.push(formattedQ);
-    }
-
-    // Transform map to clean structured response
-    const groupedSubjects: Array<{
-      subject: string;
-      questionCount: number;
-      topics: Array<{
-        name: string;
-        questionCount: number;
-        questions: any[];
-      }>;
-    }> = [];
-
-    subjectMap.forEach((topicsMap, subjectName) => {
-      let subjectTotalQuestions = 0;
-      const topicsList: Array<{ name: string; questionCount: number; questions: any[] }> = [];
-
-      topicsMap.forEach((qList, tName) => {
-        subjectTotalQuestions += qList.length;
-        topicsList.push({
-          name: tName,
-          questionCount: qList.length,
-          questions: qList,
-        });
-      });
-
-      // Sort topics by question count descending
-      topicsList.sort((a, b) => b.questionCount - a.questionCount);
-
-      groupedSubjects.push({
-        subject: subjectName,
-        questionCount: subjectTotalQuestions,
-        topics: topicsList,
-      });
     });
 
-    // Sort subjects by question count descending
-    groupedSubjects.sort((a, b) => b.questionCount - a.questionCount);
+    const total =
+      typeFilter === 'mcq'
+        ? mcqCount
+        : typeFilter === 'numerical'
+        ? numericalCount
+        : allCount;
 
     return NextResponse.json({
       success: true,
-      totalQuestions: flatQuestions.length,
-      questions: flatQuestions,
-      subjects: groupedSubjects,
+      topic: resolvedTopic,
+      counts: {
+        all: allCount,
+        mcq: mcqCount,
+        numerical: numericalCount,
+      },
+      items,
+      ...pageMeta(total, page, pageSize),
     });
   } catch (err: any) {
     console.error('[QuestionsAPI] Error querying questions:', err);
     return NextResponse.json(
-      { error: err?.message || 'Failed to retrieve questions repository' },
+      { success: false, error: err?.message || 'Failed to retrieve questions repository' },
       { status: 500 }
     );
   }

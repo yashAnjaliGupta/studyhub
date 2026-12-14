@@ -1,13 +1,14 @@
 'use client';
 
-import React, { useEffect, useState, useMemo } from 'react';
+import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
-import { useParams, useRouter, useSearchParams } from 'next/navigation';
+import { useParams, useSearchParams } from 'next/navigation';
 import { MathText } from '@repo/ui/math-text';
 import { FloatingChatbot } from '@repo/ui/floating-chatbot';
 import { PageContainer, PageHeading } from '../../../../components/ui';
 import { TestHubLoader } from '../../../../components/testhub-loader';
 import { DiagramCanvas } from '../../../../components/diagram-canvas';
+import { Pagination } from '../../../../components/pagination';
 import {
   ArrowLeft,
   BookOpen,
@@ -94,7 +95,6 @@ function getSubjectTheme(subject: string) {
 
 export default function TopicQuestionsPage() {
   const params = useParams();
-  const router = useRouter();
   const searchParams = useSearchParams();
   const targetQuestionId = searchParams?.get('q') || searchParams?.get('highlight') || '';
 
@@ -107,13 +107,31 @@ export default function TopicQuestionsPage() {
   const theme = getSubjectTheme(subject);
 
   const [questions, setQuestions] = useState<QuestionItem[]>([]);
+  const [counts, setCounts] = useState<{ all: number; mcq: number; numerical: number }>({
+    all: 0,
+    mcq: 0,
+    numerical: 0,
+  });
+  const [page, setPage] = useState(1);
+  const [total, setTotal] = useState(0);
+  const [totalPages, setTotalPages] = useState(1);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   const [searchQuery, setSearchQuery] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
   const [selectedType, setSelectedType] = useState<string>('all');
   const [revealedAnswers, setRevealedAnswers] = useState<Set<string>>(new Set());
   const [bookmarked, setBookmarked] = useState<Set<string>>(new Set());
+
+  // Debounce search query 300ms and reset to page 1
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedSearch(searchQuery.trim());
+      setPage(1);
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [searchQuery]);
 
   // Auto-scroll and highlight target question if linked from exam analysis
   useEffect(() => {
@@ -137,58 +155,28 @@ export default function TopicQuestionsPage() {
         setLoading(true);
         setError(null);
 
-        const url = `/api/questions?subject=${encodeURIComponent(subject)}&topic=${encodeURIComponent(topicName)}&limit=1000`;
-        const res = await fetch(url);
+        const qs = new URLSearchParams();
+        qs.set('subject', subject);
+        qs.set('topic', topicName);
+        qs.set('page', String(page));
+        qs.set('pageSize', '20');
+        if (selectedType === 'mcq' || selectedType === 'numerical') {
+          qs.set('type', selectedType);
+        }
+        if (debouncedSearch) {
+          qs.set('q', debouncedSearch);
+        }
+
+        const res = await fetch(`/api/questions?${qs.toString()}`);
         const data = await res.json();
 
         if (isCancelled) return;
 
-        if (data.success) {
-          // 1. Direct match from flat questions array
-          if (Array.isArray(data.questions) && data.questions.length > 0) {
-            setQuestions(data.questions);
-            setLoading(false);
-            return;
-          }
-
-          // 2. Hierarchical match from subjects -> topics
-          if (Array.isArray(data.subjects)) {
-            const matchedSubj = data.subjects.find(
-              (s: any) => s.subject.toLowerCase() === subject.toLowerCase()
-            );
-
-            if (matchedSubj && Array.isArray(matchedSubj.topics)) {
-              const matchedTopic = matchedSubj.topics.find(
-                (t: any) => t.name.toLowerCase() === topicName.toLowerCase()
-              );
-
-              if (matchedTopic && Array.isArray(matchedTopic.questions) && matchedTopic.questions.length > 0) {
-                setQuestions(matchedTopic.questions);
-                setLoading(false);
-                return;
-              }
-            }
-
-            // 3. Fallback: collect all questions from all matching topics in response
-            const allQs: QuestionItem[] = [];
-            for (const s of data.subjects) {
-              for (const t of s.topics || []) {
-                if (
-                  t.name.toLowerCase() === topicName.toLowerCase() ||
-                  t.name.toLowerCase().includes(topicName.toLowerCase()) ||
-                  topicName.toLowerCase().includes(t.name.toLowerCase())
-                ) {
-                  allQs.push(...(t.questions || []));
-                }
-              }
-            }
-
-            setQuestions(allQs);
-            setLoading(false);
-            return;
-          }
-
-          setQuestions([]);
+        if (data.success && Array.isArray(data.items)) {
+          setQuestions(data.items);
+          setCounts(data.counts ?? { all: 0, mcq: 0, numerical: 0 });
+          setTotal(data.total ?? data.items.length);
+          setTotalPages(data.totalPages ?? 1);
           setLoading(false);
         } else {
           setError(data.error || 'Failed to load questions for this topic.');
@@ -208,7 +196,7 @@ export default function TopicQuestionsPage() {
     return () => {
       isCancelled = true;
     };
-  }, [subject, topicName]);
+  }, [subject, topicName, page, selectedType, debouncedSearch]);
 
   const toggleRevealAnswer = (questionId: string) => {
     setRevealedAnswers((prev) => {
@@ -228,20 +216,17 @@ export default function TopicQuestionsPage() {
     });
   };
 
-  // Filter questions based on search query and type filter
-  const filteredQuestions = useMemo(() => {
-    return questions.filter((q) => {
-      if (selectedType !== 'all') {
-        if (selectedType === 'numerical' && q.type !== 'numerical') return false;
-        if (selectedType === 'mcq' && q.type === 'numerical') return false;
-      }
-      if (!searchQuery.trim()) return true;
-      const term = searchQuery.toLowerCase();
-      const qText = (q.text || '').toLowerCase();
-      const paperTitle = (q.paper?.title || '').toLowerCase();
-      return qText.includes(term) || paperTitle.includes(term);
-    });
-  }, [questions, searchQuery, selectedType]);
+  const handleTypeChange = (type: string) => {
+    setSelectedType(type);
+    setPage(1);
+  };
+
+  const handlePageChange = (nextPage: number) => {
+    setPage(nextPage);
+    if (typeof window !== 'undefined') {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  };
 
   return (
     <PageContainer>
@@ -295,7 +280,7 @@ export default function TopicQuestionsPage() {
               </Link>
               <div className="rounded-xl bg-blue-50 border border-blue-100 px-4 py-2.5 text-center">
                 <p className="text-lg font-black text-[#0875f9] leading-tight">
-                  {questions.length}
+                  {counts.all}
                 </p>
                 <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
                   Questions
@@ -316,36 +301,36 @@ export default function TopicQuestionsPage() {
           </span>
           <button
             type="button"
-            onClick={() => setSelectedType('all')}
+            onClick={() => handleTypeChange('all')}
             className={`rounded-lg px-3 py-1.5 text-xs font-bold transition ${
               selectedType === 'all'
                 ? 'bg-[#0875f9] text-white shadow-xs'
                 : 'border border-[#dce4ef] bg-[#f8fafc] text-slate-600 hover:bg-slate-100'
             }`}
           >
-            All Types ({questions.length})
+            All Types ({counts.all})
           </button>
           <button
             type="button"
-            onClick={() => setSelectedType('mcq')}
+            onClick={() => handleTypeChange('mcq')}
             className={`rounded-lg px-3 py-1.5 text-xs font-bold transition ${
               selectedType === 'mcq'
                 ? 'bg-[#0875f9] text-white shadow-xs'
                 : 'border border-[#dce4ef] bg-[#f8fafc] text-slate-600 hover:bg-slate-100'
             }`}
           >
-            Multiple Choice ({questions.filter((q) => q.type !== 'numerical').length})
+            Multiple Choice ({counts.mcq})
           </button>
           <button
             type="button"
-            onClick={() => setSelectedType('numerical')}
+            onClick={() => handleTypeChange('numerical')}
             className={`rounded-lg px-3 py-1.5 text-xs font-bold transition ${
               selectedType === 'numerical'
                 ? 'bg-[#0875f9] text-white shadow-xs'
                 : 'border border-[#dce4ef] bg-[#f8fafc] text-slate-600 hover:bg-slate-100'
             }`}
           >
-            Numerical ({questions.filter((q) => q.type === 'numerical').length})
+            Numerical ({counts.numerical})
           </button>
         </div>
 
@@ -377,7 +362,7 @@ export default function TopicQuestionsPage() {
             Retry
           </button>
         </div>
-      ) : filteredQuestions.length === 0 ? (
+      ) : questions.length === 0 ? (
         <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-12 text-center">
           <p className="text-base font-bold text-[#102a56]">No questions match your criteria</p>
           <p className="mt-1 text-xs text-[#68778b]">
@@ -386,7 +371,9 @@ export default function TopicQuestionsPage() {
           <button
             onClick={() => {
               setSearchQuery('');
+              setDebouncedSearch('');
               setSelectedType('all');
+              setPage(1);
             }}
             className="mt-4 rounded-lg bg-blue-50 px-4 py-2 text-xs font-bold text-[#0875f9] hover:bg-blue-100"
           >
@@ -395,7 +382,7 @@ export default function TopicQuestionsPage() {
         </div>
       ) : (
         <div className="space-y-6">
-          {filteredQuestions.map((q, idx) => {
+          {questions.map((q, idx) => {
             const isRevealed = revealedAnswers.has(q.id);
             const isBookmarked = bookmarked.has(q.id);
             const isTarget = q.id === targetQuestionId;
@@ -630,8 +617,12 @@ export default function TopicQuestionsPage() {
           <span>Back to Question Bank</span>
         </Link>
         <span className="text-xs text-slate-500">
-          {filteredQuestions.length} of {questions.length} questions displayed
+          Page {page} of {totalPages} ({total} {total === 1 ? 'question' : 'questions'})
         </span>
+      </div>
+
+      <div className="mt-4">
+        <Pagination page={page} totalPages={totalPages} onPage={handlePageChange} />
       </div>
 
       {/* Floating AI Topic Tutor Chatbot */}
@@ -652,7 +643,7 @@ export default function TopicQuestionsPage() {
         contextData={{
           subject,
           topic: topicName,
-          questionsCount: questions.length,
+          questionsCount: counts.all,
         }}
         isLoggedIn={true}
         position="bottom-right"
